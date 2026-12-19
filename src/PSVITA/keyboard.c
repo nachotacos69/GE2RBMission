@@ -32,7 +32,7 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
 {
     static const char *pages[] = {"1234567890abcdefghijklmnopqrstuvwxyz.,-!", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"};
     static const char *actions[] = {"Space", "New line", "Keep", "Cancel"};
-    char s[640], preview[644], caption[80];
+    char s[1024], preview[1028], caption[80];
     if (!target || !capacity || capacity > sizeof(s)) return false;
     size_t len = strnlen(target, capacity), caret = len;
     if (len == capacity) { log_error("Keyboard: unterminated input (%zu bytes)", capacity); return false; }

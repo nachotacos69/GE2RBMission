@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Build compact read-only runtime data for the GE2RB Vita Mission Editor.
+
+Only bounded reads are performed against the installed PCSE00789 tree. Outputs:
+  catalog.vcat   - 955 missions with all 3 stored locales, icons and map field
+  maps.vmap      - 30 linear 384x96 P8 wallpapers + field->picture map
+  resources.vdb  - 307 external nus3bank BGM entries + 49 mission_bgm sets
+  controls.vbtn  - six Trg_ button textures
+  game-font.pgf  - game PGF when present
+"""
+import argparse
+import hashlib
+import struct
+import zlib
+from pathlib import Path
+
+from ge2rb_game import GameTree
+from ge2rb_kst import Kst
+from ge2rb_tr2 import Tr2
+
+
+# get_mission_graph_index() switch in missionorder.self.elf (FUN_81019e26)
+FIELD_PICTURES = [-1] * 72
+for _k, _v in {
+    1:2, 3:1, 4:0, 5:3, 6:4, 7:5, 8:6, 9:6, 10:7, 0xb:8,
+    0xd:9, 0xe:10, 0xf:11, 0x10:12, 0x11:12, 0x12:14, 0x13:13, 0x14:12,
+    0x1d:15, 0x1e:15, 0x1f:16, 0x20:16, 0x21:16, 0x22:16,
+    0x23:17, 0x24:17, 0x25:18, 0x26:19, 0x27:19, 0x28:19, 0x29:19,
+    0x2a:19, 0x2b:19, 0x2c:20, 0x2d:21, 0x2e:21, 0x2f:21, 0x30:21,
+    0x31:21, 0x32:21, 0x33:21, 0x34:22, 0x35:23, 0x36:24, 0x37:25,
+    0x38:25, 0x39:25, 0x3a:25, 0x3b:25, 0x3c:26, 0x3d:26, 0x3e:26,
+    0x3f:26, 0x40:27, 0x41:27, 0x42:27, 0x43:27, 0x44:28, 0x45:28,
+    0x46:28, 0x47:29,
+}.items():
+    FIELD_PICTURES[_k] = _v
+
+CAPS = (64, 800, 80, 80, 80)  # title, description, field, objective, context
+STR_OFFSETS = (0x124, 0x128, 0x12c, 0x130, 0x134)
+
+
+def fnv(data):
+    value = 2166136261
+    for byte in data:
+        value = ((value ^ byte) * 16777619) & 0xffffffff
+    return value
+
+
+def truncate_utf8(text, limit):
+    raw = text.encode('utf-8')
+    if len(raw) < limit:
+        return raw
+    raw = raw[:limit - 1]
+    while raw and (raw[-1] & 0xc0) == 0x80:
+        raw = raw[:-1]
+    return raw
+
+
+def read_text(table, row, offset, capacity):
+    return table.text(row, offset, capacity)
+
+
+def build_catalog(game, output):
+    tables = [Kst(game.db.read_entry(game.db.find(lang, 2, 'mission.kst')), 312)
+              for lang in range(game.db.lang_count)]
+    if len(tables) != 3:
+        raise ValueError('expected 3 stored mission locales')
+    records = bytearray()
+    pool = bytearray()
+    ids = sorted(tables[0].rows)
+    base_record = 32
+    record_size = 204
+    for ident in ids:
+        row0 = tables[0].rows[ident]
+        time = int.from_bytes(row0[2:4], 'little')
+        order = int.from_bytes(row0[0x16:0x18], 'little')
+        typ, variant, rank, field = row0[4], row0[5], row0[6], row0[7]
+        icons_raw = tables[0].variable(row0, 0x11c, 2, 4096)
+        n_icons = min(64, len(icons_raw) // 2)
+        icons = list(struct.unpack(f'<{n_icons}H', icons_raw[:n_icons * 2])) if n_icons else []
+        icons += [0] * (64 - n_icons)
+        picture = FIELD_PICTURES[field] if field < len(FIELD_PICTURES) else -1
+        offs = [0] * 15
+        for lang in range(3):
+            row = tables[lang].rows[ident]
+            for k, (off, cap) in enumerate(zip(STR_OFFSETS, CAPS)):
+                text = read_text(tables[lang], row, off, cap)
+                raw = truncate_utf8(text, cap)
+                offs[lang * 5 + k] = base_record + record_size * len(ids) + len(pool)
+                pool.extend(raw + b'\0')
+        rec = struct.pack('<HHHHBBBBhBB64H', ident, time, order, ident % 10000,
+                          typ, variant, rank, field, picture, n_icons, 0, *icons)
+        rec += struct.pack('<15I', *offs)
+        if len(rec) != record_size:
+            raise AssertionError(len(rec))
+        records += rec
+    payload = bytes(records + pool)
+    header = struct.pack('<8s6I', b'GE2RBC01', 1, len(ids), 3, record_size, len(payload), fnv(payload))
+    content = header + payload
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not output.exists() or output.read_bytes() != content:
+        output.write_bytes(content)
+    print(f'catalog.vcat: {len(ids)} missions, {len(content)} bytes -> {output}')
+
+
+def decode_wallpaper_gxt(raw):
+    magic, ver, count, start, size, p5, p6, p7 = struct.unpack_from('<8I', raw, 0)
+    if magic != 0x545847 or ver != 0x10000003:
+        raise ValueError('unsupported GXT wallpaper')
+    palettes = start + size - p6 * 1024
+    atlas = bytearray(1536 * 768 * 4)
+    cols = 4
+    for index in range(count):
+        at, length, palette, flags, layout, fmt, dims, mip = struct.unpack_from('<8I', raw, 32 + index * 32)
+        w, h = dims & 0xffff, dims >> 16
+        if w != 384 or h != 96 or length != w * h or fmt != 0x95001000:
+            raise ValueError(f'unexpected wallpaper {index}: {w}x{h} len={length} fmt={fmt:#x}')
+        colors = raw[palettes + palette * 1024:palettes + (palette + 1) * 1024]
+        data = raw[at:at + length]
+        bx = (index % cols) * 384
+        by = (index // cols) * 96
+        for y in range(96):
+            src = data[y * 384:(y + 1) * 384]
+            dest_row = ((by + y) * 1536 + bx) * 4
+            for x, idx in enumerate(src):
+                b, g, r, a = colors[idx * 4:idx * 4 + 4]
+                atlas[dest_row + x * 4:dest_row + x * 4 + 4] = bytes((r, g, b, a if a else 255))
+    return bytes(atlas)
+
+
+def build_maps(game, output):
+    mo = game.base.child(game.base.find(0, 2, 'MissionOrder.res'))
+    entry = next(e for e in mo.entries[0][2] if e.label == 'Base_Mission_Wallpaper.gxt')
+    raw = mo.read_entry(entry)
+    atlas = decode_wallpaper_gxt(raw)
+    field_map = struct.pack('<72h', *FIELD_PICTURES)
+    payload = field_map + atlas
+    header = struct.pack('<8s8I', b'GE2RBM01', 384, 96, 30, 4, 8, 72, 1536, 768)
+    content = header + struct.pack('<I', fnv(payload)) + payload
+    if not output.exists() or output.read_bytes() != content:
+        output.write_bytes(content)
+    print(f'maps.vmap: 30 wallpapers 384x96, {len(content)} bytes -> {output}')
+    return raw
+
+
+def decode_button_gxt(data):
+    if len(data) != 640 or struct.unpack_from('<8I', data)[:7] != (
+            0x545847, 0x10000003, 1, 64, 576, 1, 0):
+        raise ValueError('unsupported Trg_ button GXT')
+    at, size, palette, flags, layout, fmt, dimensions, mip = struct.unpack_from('<8I', data, 32)
+    if (at, size, palette, flags, layout, fmt, dimensions, mip) != (
+            64, 512, 0, 0, 0, 0x94001000, 0x00200020, 1):
+        raise ValueError('unsupported Trg_ button format')
+    rgba = bytearray(32 * 32 * 4)
+    colors = data[at + size:at + size + 64]
+    for y in range(32):
+        for x in range(32):
+            address = sum(((y >> bit) & 1) << (2 * bit) |
+                          ((x >> bit) & 1) << (2 * bit + 1) for bit in range(5))
+            which = (data[at + address // 2] >> (4 * (address & 1))) & 15
+            b, g, r, a = colors[which * 4:which * 4 + 4]
+            pos = (y * 32 + x) * 4
+            rgba[pos:pos + 4] = bytes((r, g, b, a))
+    return bytes(rgba)
+
+
+def build_controls(game, output):
+    mo = game.base.child(game.base.find(0, 2, 'MissionOrder.res'))
+    buttons = bytearray(256 * 32 * 4)
+    names = ('Trg_Circle.gxt', 'Trg_Cross.gxt', 'Trg_Triangle.gxt',
+             'Trg_Square.gxt', 'Trg_Select.gxt', 'Trg_Select.gxt')
+    by_name = {e.label: e for e in mo.entries[0][2]}
+    for i, name in enumerate(names):
+        entry = by_name[name]
+        icon = decode_button_gxt(mo.read_entry(entry))
+        for y in range(32):
+            buttons[(y * 256 + i * 32) * 4:(y * 256 + i * 32 + 32) * 4] = icon[y * 128:(y + 1) * 128]
+    blob = struct.pack('<8s4I', b'GE2BTN02', 6, 32, 32, fnv(buttons)) + bytes(buttons)
+    if not output.exists() or output.read_bytes() != blob:
+        output.write_bytes(blob)
+    print(f'controls.vbtn: 6 buttons -> {output}')
+
+
+def build_audio(game, output):
+    sysres = game.system
+    raw = sysres.read_entry(sysres.find(0, 5, 'GameBgm_tbl'))
+    slots = struct.unpack(f'<{len(raw)//4}I', raw)
+    group4 = sysres.entries[0][4]
+    entries = []
+    for slot in slots:
+        if slot >= len(group4):
+            raise ValueError(f'GameBgm_tbl slot {slot} outside group 4')
+        entry = group4[slot]
+        path = ''
+        for part in entry.names:
+            if part.startswith('PATH='):
+                path = part[5:]
+        if not path.lower().endswith(('.nus3bank', '.at9')):
+            raise ValueError(f'BGM slot {slot} is not external audio: {entry.names}')
+        filename = path.rsplit('/', 1)[-1]
+        if filename.lower().endswith('.nus3bank'):
+            label = filename[:-9]
+        elif filename.lower().endswith('.at9'):
+            label = filename[:-4]
+        else:
+            label = filename
+        name = entry.label[:63]
+        entries.append((name, label[:63], path))
+    bgm = bytearray()
+    for name, label, path in entries:
+        bgm += name.encode().ljust(64, b'\0') + label.encode().ljust(64, b'\0') + path.encode().ljust(96, b'\0')
+    raw = game.db.read_entry(game.db.find(0, 2, 'data-GameData-g999_Base-db-mission-Tr2-mission_bgm.tr2'))
+    table = Tr2(raw)
+    sets = bytearray()
+    for row, ident in enumerate(table.ids):
+        name_cell = table.cell('mission_bgm_name', row)
+        progress = struct.unpack('<h', table.cell('mission_bgm_anagura_progress', row))[0]
+        tracks_cell = table.cell('mission_bgm_resource_id', row)
+        name = name_cell.rstrip(b'\0').decode('utf-8')
+        if len(name) >= 96 or len(tracks_cell) != 10:
+            raise ValueError(f'unsupported mission_bgm row {ident}')
+        tracks = struct.unpack('<5h', tracks_cell)
+        if any(t < -1 or t >= len(entries) for t in tracks):
+            raise ValueError(f'mission_bgm row {ident} invalid track {tracks}')
+        sets += struct.pack('<Ih2x5h2x', ident, progress, *tracks)
+        sets += name.encode().ljust(96, b'\0')
+    payload = bytes(bgm + sets)
+    header = struct.pack('<8s6I', b'GE2RBA01', 1, len(entries), len(table.ids), 0, 0, fnv(payload))
+    content = header + payload
+    if not output.exists() or output.read_bytes() != content:
+        output.write_bytes(content)
+    print(f'resources.vdb: {len(entries)} BGM nus3bank entries, {len(table.ids)} song sets -> {output}')
+
+
+def build_pgf(game, output):
+    for res in (game.system, game.base, game.game):
+        for gi in range(8):
+            for entry in res.entries[0][gi]:
+                if entry.label.lower().endswith('.pgf'):
+                    raw = res.read_entry(entry)
+                    if raw[:4] == b'PGF0':
+                        output.parent.mkdir(parents=True, exist_ok=True)
+                        if not output.exists() or output.read_bytes() != raw:
+                            output.write_bytes(raw)
+                        print(f'game-font.pgf: {entry.label} {len(raw)} bytes')
+                        return
+    print('game-font.pgf: none found (system PVF fallback)')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input-root', type=Path, default=Path('/storage/emulated/0/Vita3K/ux0/app/PCSE00789'))
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    out = args.output
+    out.mkdir(parents=True, exist_ok=True)
+    with GameTree(args.input_root) as game:
+        build_catalog(game, out / 'catalog.vcat')
+        build_maps(game, out / 'maps.vmap')
+        build_controls(game, out / 'controls.vbtn')
+        build_audio(game, out / 'resources.vdb')
+        build_pgf(game, out / 'game-font.pgf')
+
+
+if __name__ == '__main__':
+    main()

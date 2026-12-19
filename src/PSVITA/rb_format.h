@@ -1,0 +1,114 @@
+#ifndef GE2RB_FORMAT_H
+#define GE2RB_FORMAT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Multi-language PS Vita Pres envelopes store 3 locale directory tables in
+ * PCSE00789. Shared-directory envelopes (0x1c == 1) are expanded to 3. */
+#define RB_LOCALES 3
+#define RB_STR_FIELDS 5
+#define RB_MAX_STR 800
+#define RB_MAX_ENEMIES 12
+#define RB_MAX_EDITS 64
+#define RB_MAX_ICONS 64
+
+/* Editable mission draft. Strings are UTF-8 and limited to the capacities
+ * copied by godDB_copyMissionFromDB: title 64, briefing 800, labels 80. */
+typedef struct {
+    uint16_t id;
+    uint16_t donor;          /* non-zero for a custom clone */
+    uint8_t is_clone;
+    uint8_t kst_dirty;       /* row/string changes need KST rebuild */
+    uint8_t meta_dirty;      /* time/type/variant/rank/field changed */
+    uint8_t enemy_dirty;     /* TR2 display-name edits present */
+    uint16_t time;
+    uint8_t type, variant, rank, field;
+    uint8_t enemy_count;
+    uint8_t reserved[3];
+    char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+} RbEdit;
+
+static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)
+{
+    return e->str[lang][field];
+}
+
+extern const uint16_t rb_string_offsets[RB_STR_FIELDS];
+extern const uint16_t rb_string_caps[RB_STR_FIELDS];
+extern const char *const rb_string_names[RB_STR_FIELDS];
+
+/* blz4: 32-byte header (magic, expanded size, MD5), rotated 64 KiB zlib blocks */
+bool rb_blz4_is(const uint8_t *src, size_t size);
+uint8_t *rb_blz4_decode(const uint8_t *src, size_t src_size, size_t expected);
+uint8_t *rb_blz4_encode(const uint8_t *src, size_t src_size, size_t *out_size);
+
+/* In-memory Pres envelope parsing and TOC patching */
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    uint32_t stored_tables;
+    uint32_t total_languages;
+    bool shared;
+    uint32_t data_start;
+    uint32_t link_loc, link_size;
+    uint32_t table_off[6];
+    uint32_t table_size[6];
+} RbRes;
+
+typedef struct {
+    uint32_t toc_off;
+    uint32_t location, units, names_ptr, parts, expanded;
+    uint32_t group, slot, table_index;
+} RbEntry;
+
+bool rb_res_parse(uint8_t *data, size_t size, RbRes *out);
+bool rb_res_find(const RbRes *res, uint32_t lang, int group, const char *label, RbEntry *out);
+bool rb_res_find_prefix(const RbRes *res, uint32_t lang, int group, const char *prefix, RbEntry *out);
+bool rb_res_find_endswith(const RbRes *res, uint32_t lang, int group, const char *suffix, RbEntry *out);
+bool rb_res_label(const RbRes *res, const RbEntry *entry, char *out, size_t cap);
+bool rb_res_patch(uint8_t *data, const RbEntry *entry, uint32_t location, uint32_t units, uint32_t expanded);
+bool rb_res_patch_all(uint8_t *data, const RbRes *res, int group, const char *label,
+                      uint32_t location, uint32_t units, uint32_t expanded);
+uint8_t *rb_res_read_inline(const RbRes *res, const RbEntry *entry, size_t *out_size);
+
+/* KST */
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    uint32_t stride, count, bm_off, rows_off, pages, max_id;
+} RbKst;
+
+bool rb_kst_parse(uint8_t *data, size_t size, RbKst *out);
+bool rb_kst_row(const RbKst *kst, uint16_t id, const uint8_t **row, uint32_t *rank);
+const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
+                        char *scratch, size_t scratch_size);
+bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
+                  uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
+                  char *error, size_t error_cap);
+void rb_kst_free_outputs(uint8_t *out[RB_LOCALES]);
+
+/* TR2 */
+#define RB_TR2_MAX_COLUMNS 128
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    uint32_t count, fields;
+    struct {
+        uint32_t pos, offsets_pos, flags, size, expanded;
+        uint32_t width;
+        char name[48];
+        char type[48];
+    } col[RB_TR2_MAX_COLUMNS];
+} RbTr2;
+
+bool rb_tr2_parse(uint8_t *data, size_t size, RbTr2 *out);
+int rb_tr2_column(const RbTr2 *tr2, const char *name);
+const uint8_t *rb_tr2_cell(const RbTr2 *tr2, int col, uint32_t row, uint32_t *len);
+const char *rb_tr2_text(const RbTr2 *tr2, int col, uint32_t row, char *buf, size_t cap);
+bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
+                    const char *const replacement[], uint8_t **out, size_t *out_len);
+
+#endif

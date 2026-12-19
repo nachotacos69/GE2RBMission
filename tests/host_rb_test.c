@@ -1,0 +1,52 @@
+#include "rb_game.h"
+#include "rb_format.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void copy_mission_strings(const RbKst docs[RB_LOCALES], uint16_t id, RbEdit *e)
+{
+    static char scratch[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    for (int l = 0; l < RB_LOCALES; ++l)
+        for (int f = 0; f < RB_STR_FIELDS; ++f) {
+            const char *s = rb_kst_text(&docs[l], id, rb_string_offsets[f], scratch[l][f], sizeof(scratch[l][f]));
+            snprintf(e->str[l][f], rb_string_caps[f], "%s", s);
+        }
+}
+int main(void)
+{
+    RbGame g; char err[256] = "";
+    if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
+    uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
+    if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
+    RbEdit edits[2]; memset(edits, 0, sizeof(edits));
+    RbEdit *e = &edits[0];
+    e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
+    copy_mission_strings(k, 562, e);
+    snprintf(e->str[0][0], rb_string_caps[0], "Whetstone Tested");
+    snprintf(e->str[1][0], rb_string_caps[0], "Pierre testee");
+    snprintf(e->str[2][1], rb_string_caps[1], "Briefing modifiee en francais.");
+    RbEnemies en;
+    if (!rb_game_enemies_load(&g, 562, &en, err, sizeof(err))) { printf("enemy load fail: %s\n", err); return 1; }
+    e->enemy_dirty = 1; e->enemy_count = (uint8_t)en.rows;
+    for (unsigned r = 0; r < en.rows; ++r)
+        for (int l = 0; l < RB_LOCALES; ++l) snprintf(e->enemy[r][l], 64, "%s", en.display[r][l]);
+    if (en.rows) snprintf(e->enemy[0][0], 64, "Renamed Boxfish");
+    rb_game_enemies_free(&en);
+    RbEdit *c = &edits[1];
+    c->id = 10562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
+    copy_mission_strings(k, 562, c);
+    snprintf(c->str[0][0], rb_string_caps[0], "Cloned Whetstone");
+    char msg[256] = "";
+    bool ok = rb_game_build(&g, edits, 2, msg, sizeof(msg));
+    printf("build %d: %s\n", ok, msg);
+    for (int l = 0; l < RB_LOCALES; ++l) free(kdata[l]);
+    rb_game_close(&g);
+    return ok ? 0 : 1;
+}
+#include "log.h"
+#include <stdarg.h>
+void log_write(const char *fmt, ...) { (void)fmt; }
+void log_warn(const char *fmt, ...) { (void)fmt; }
+void log_error(const char *fmt, ...) { (void)fmt; }
+void log_debug(const char *fmt, ...) { (void)fmt; }

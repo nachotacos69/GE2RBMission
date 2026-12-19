@@ -1,0 +1,687 @@
+#include "rb_format.h"
+#include "vendor/miniz/miniz.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const uint16_t rb_string_offsets[RB_STR_FIELDS] = {0x124, 0x128, 0x12c, 0x130, 0x134};
+const uint16_t rb_string_caps[RB_STR_FIELDS] = {64, 800, 80, 80, 80};
+const char *const rb_string_names[RB_STR_FIELDS] = {
+    "Mission title", "Mission briefing", "Field name", "Objective label", "Context label"};
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
+static void wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+
+/* ---------------- MD5 (RFC 1321) ---------------- */
+typedef struct { uint32_t a, b, c, d; uint64_t bytes; uint8_t buf[64]; } Md5;
+static uint32_t rol(uint32_t x, unsigned n) { return (x << n) | (x >> (32 - n)); }
+static void md5_block(Md5 *m, const uint8_t *p)
+{
+    static const uint32_t K[64] = {
+        0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+        0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+        0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+        0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+        0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+        0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+        0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+        0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
+    static const uint8_t S[64] = {
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21};
+    uint32_t M[16];
+    for (int i = 0; i < 16; ++i) M[i] = rd32(p + i * 4);
+    uint32_t a = m->a, b = m->b, c = m->c, d = m->d;
+    for (int i = 0; i < 64; ++i) {
+        uint32_t f, g;
+        if (i < 16) { f = (b & c) | (~b & d); g = (uint32_t)i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (uint32_t)(5 * i + 1) & 15; }
+        else if (i < 48) { f = b ^ c ^ d; g = (uint32_t)(3 * i + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (uint32_t)(7 * i) & 15; }
+        uint32_t tmp = d; d = c; c = b;
+        b = b + rol(a + f + K[i] + M[g], S[i]); a = tmp;
+    }
+    m->a += a; m->b += b; m->c += c; m->d += d;
+}
+static void md5_init(Md5 *m) { m->a = 0x67452301; m->b = 0xefcdab89; m->c = 0x98badcfe; m->d = 0x10325476; m->bytes = 0; }
+static void md5_update(Md5 *m, const uint8_t *p, size_t n)
+{
+    size_t used = (size_t)(m->bytes & 63);
+    m->bytes += n;
+    if (used) {
+        size_t take = 64 - used; if (take > n) take = n;
+        memcpy(m->buf + used, p, take); p += take; n -= take; used += take;
+        if (used == 64) { md5_block(m, m->buf); used = 0; }
+    }
+    while (n >= 64) { md5_block(m, p); p += 64; n -= 64; }
+    if (n) memcpy(m->buf, p, n);
+}
+static void md5_finish(Md5 *m, uint8_t out[16])
+{
+    uint64_t bits = m->bytes * 8;
+    size_t used = (size_t)(m->bytes & 63);
+    uint8_t pad[128]; memset(pad, 0, sizeof(pad)); pad[0] = 0x80;
+    size_t padlen = used < 56 ? 56 - used : 120 - used;
+    for (int i = 0; i < 8; ++i) pad[padlen + i] = (uint8_t)(bits >> (8 * i));
+    md5_update(m, pad, padlen + 8);
+    uint32_t v[4] = {m->a, m->b, m->c, m->d};
+    for (int i = 0; i < 4; ++i) wr32(out + i * 4, v[i]);
+}
+static void md5_bytes(const uint8_t *p, size_t n, uint8_t out[16])
+{
+    Md5 m; md5_init(&m); md5_update(&m, p, n); md5_finish(&m, out);
+}
+
+/* ---------------- blz4 ---------------- */
+bool rb_blz4_is(const uint8_t *src, size_t size)
+{
+    return size >= 32 && !memcmp(src, "blz4", 4);
+}
+uint8_t *rb_blz4_decode(const uint8_t *src, size_t src_size, size_t expected)
+{
+    if (!rb_blz4_is(src, src_size)) return NULL;
+    int32_t esize = (int32_t)rd32(src + 4);
+    if (esize <= 0 || (expected && (size_t)esize != expected)) return NULL;
+    const uint8_t *chunk[256]; uint16_t clen[256]; unsigned n = 0;
+    size_t at = 32;
+    while (at < src_size) {
+        if (n >= 256 || at + 2 > src_size) return NULL;
+        uint16_t len = rd16(src + at); at += 2;
+        if (!len || at + len > src_size) return NULL;
+        chunk[n] = src + at; clen[n] = len; ++n; at += len;
+    }
+    if (!n) return NULL;
+    uint8_t *out = malloc((size_t)esize);
+    if (!out) return NULL;
+    size_t done = 0;
+    for (unsigned k = 1; k <= n; ++k) {
+        unsigned idx = k % n;
+        size_t got = 0;
+        void *part = tinfl_decompress_mem_to_heap(chunk[idx], clen[idx], &got, TINFL_FLAG_PARSE_ZLIB_HEADER);
+        if (!part) { free(out); return NULL; }
+        if (done + got > (size_t)esize) { free(part); free(out); return NULL; }
+        memcpy(out + done, part, got); done += got; free(part);
+    }
+    if (done != (size_t)esize) { free(out); return NULL; }
+    uint8_t digest[16]; md5_bytes(out, done, digest);
+    if (memcmp(digest, src + 16, 16)) { free(out); return NULL; }
+    return out;
+}
+uint8_t *rb_blz4_encode(const uint8_t *src, size_t src_size, size_t *out_size)
+{
+    if (!src_size) return NULL;
+    size_t first = src_size % 0x10000u; if (!first) first = 0x10000u;
+    size_t count = (src_size - first) / 0x10000u + 1;
+    uint8_t **parts = calloc(count, sizeof(*parts));
+    size_t *plen = calloc(count, sizeof(*plen));
+    if (!parts || !plen || count > 256) { free(parts); free(plen); return NULL; }
+    int ok = 1;
+    for (size_t logical = 0; logical < count && ok; ++logical) {
+        size_t start = logical ? first + (logical - 1) * 0x10000u : 0;
+        size_t n = logical ? 0x10000u : first;
+        size_t clen = 0;
+        parts[logical] = tdefl_compress_mem_to_heap(src + start, n, &clen,
+            TDEFL_WRITE_ZLIB_HEADER | TDEFL_DEFAULT_MAX_PROBES);
+        if (!parts[logical] || clen > 65535) ok = 0;
+        plen[logical] = clen;
+    }
+    if (!ok) {
+        for (size_t i = 0; i < count; ++i) free(parts[i]);
+        free(parts); free(plen); return NULL;
+    }
+    size_t total = 32;
+    for (size_t i = 0; i < count; ++i) total += 2 + plen[i];
+    uint8_t *out = malloc(total);
+    if (!out) { for (size_t i = 0; i < count; ++i) free(parts[i]); free(parts); free(plen); return NULL; }
+    memset(out, 0, 32);
+    memcpy(out, "blz4", 4);
+    wr32(out + 4, (uint32_t)src_size);
+    md5_bytes(src, src_size, out + 16);
+    size_t at = 32;
+    for (size_t k = 0; k < count; ++k) {
+        size_t logical = (k + count - 1) % count; /* stored [last, first, middle...] */
+        wr16(out + at, (uint16_t)plen[logical]); at += 2;
+        memcpy(out + at, parts[logical], plen[logical]); at += plen[logical];
+        free(parts[logical]);
+    }
+    free(parts); free(plen);
+    if (out_size) *out_size = total;
+    return out;
+}
+
+/* ---------------- Pres in-memory reader ---------------- */
+static uint32_t table_for_lang(const RbRes *res, uint32_t lang)
+{
+    if (res->shared) return 0;
+    return lang < res->stored_tables ? lang : lang % res->stored_tables;
+}
+bool rb_res_parse(uint8_t *data, size_t size, RbRes *out)
+{
+    if (!data || size < 0x40 || memcmp(data, "Pres", 4)) return false;
+    memset(out, 0, sizeof(*out));
+    out->data = data; out->size = size;
+    out->total_languages = rd32(data + 0x0c);
+    out->data_start = rd32(data + 0x10);
+    out->link_loc = rd32(data + 0x14);
+    out->link_size = rd32(data + 0x18);
+    out->stored_tables = rd32(data + 0x1c);
+    if (out->total_languages < 1 || out->total_languages > 6 ||
+        out->stored_tables < 1 || out->stored_tables > 6 || out->data_start > size) return false;
+    if (out->stored_tables == 1) {
+        out->shared = true;
+        out->table_off[0] = 0x20;
+        out->table_size[0] = out->data_start > 0x20 ? out->data_start - 0x20 : 0;
+        if (out->table_off[0] + 0x40 > size) return false;
+    } else {
+        if (0x20 + out->stored_tables * 8 > out->data_start) return false;
+        for (uint32_t i = 0; i < out->stored_tables; ++i) {
+            out->table_off[i] = rd32(data + 0x20 + i * 8);
+            out->table_size[i] = rd32(data + 0x24 + i * 8);
+            if (!out->table_off[i] || out->table_size[i] < 0x40 ||
+                out->table_off[i] + 0x40 > out->data_start || out->table_size[i] > out->data_start) return false;
+        }
+    }
+    return true;
+}
+static bool read_name(const RbRes *res, uint32_t names_ptr, uint32_t parts, uint32_t part,
+                      char *out, size_t cap)
+{
+    out[0] = 0;
+    if (part >= parts || part >= 16 || names_ptr + (part + 1) * 4 > res->data_start) return false;
+    uint32_t ptr = rd32(res->data + names_ptr + part * 4);
+    if (ptr >= res->data_start) return false;
+    uint32_t end = ptr;
+    while (end < res->data_start && res->data[end]) ++end;
+    if (end >= res->data_start) return false;
+    size_t n = end - ptr;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, res->data + ptr, n); out[n] = 0;
+    return true;
+}
+static bool entry_label(const RbRes *res, uint32_t toc_off, char *out, size_t cap)
+{
+    uint32_t names_ptr = rd32(res->data + toc_off + 8);
+    uint32_t parts = rd32(res->data + toc_off + 12);
+    char a[128], b[128];
+    if (!read_name(res, names_ptr, parts, 0, a, sizeof(a))) return false;
+    if (parts >= 2) {
+        if (!read_name(res, names_ptr, parts, 1, b, sizeof(b))) return false;
+        snprintf(out, cap, "%s.%s", a, b);
+    } else snprintf(out, cap, "%s", a);
+    return true;
+}
+static bool find_match(const RbRes *res, uint32_t lang, int group, const char *pattern, int mode, RbEntry *out)
+{
+    uint32_t ti = table_for_lang(res, lang);
+    if (ti >= res->stored_tables) return false;
+    uint32_t base = res->table_off[ti];
+    if (base + 0x40 > res->data_start) return false;
+    int g0 = group < 0 ? 0 : group, g1 = group < 0 ? 7 : group;
+    for (int g = g0; g <= g1; ++g) {
+        uint32_t dir = rd32(res->data + base + g * 8);
+        uint32_t count = rd32(res->data + base + g * 8 + 4);
+        for (uint32_t slot = 0; slot < count; ++slot) {
+            uint32_t toc = dir + slot * 32;
+            if (toc + 32 > res->data_start) return false;
+            char name[160];
+            if (!entry_label(res, toc, name, sizeof(name))) continue;
+            bool hit = mode == 0 ? !strcmp(name, pattern) :
+                       mode == 1 ? !strncmp(name, pattern, strlen(pattern)) :
+                       (strlen(name) >= strlen(pattern) && !strcmp(name + strlen(name) - strlen(pattern), pattern));
+            if (hit) {
+                if (out) {
+                    memset(out, 0, sizeof(*out));
+                    out->toc_off = toc; out->group = (uint32_t)g; out->slot = slot; out->table_index = ti;
+                    out->location = rd32(res->data + toc); out->units = rd32(res->data + toc + 4);
+                    out->names_ptr = rd32(res->data + toc + 8); out->parts = rd32(res->data + toc + 12);
+                    out->expanded = rd32(res->data + toc + 28);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+bool rb_res_find(const RbRes *res, uint32_t lang, int group, const char *label, RbEntry *out)
+{
+    return find_match(res, lang, group, label, 0, out);
+}
+bool rb_res_find_prefix(const RbRes *res, uint32_t lang, int group, const char *prefix, RbEntry *out)
+{
+    return find_match(res, lang, group, prefix, 1, out);
+}
+bool rb_res_find_endswith(const RbRes *res, uint32_t lang, int group, const char *suffix, RbEntry *out)
+{
+    return find_match(res, lang, group, suffix, 2, out);
+}
+bool rb_res_label(const RbRes *res, const RbEntry *entry, char *out, size_t cap)
+{
+    return entry_label(res, entry->toc_off, out, cap);
+}
+bool rb_res_patch(uint8_t *data, const RbEntry *entry, uint32_t location, uint32_t units, uint32_t expanded)
+{
+    uint32_t loc = (rd32(data + entry->toc_off) & 0xF0000000u) | (location & 0x0FFFFFFFu);
+    if ((location >> 28) != 0) loc = location;
+    wr32(data + entry->toc_off, loc);
+    wr32(data + entry->toc_off + 4, units);
+    wr32(data + entry->toc_off + 28, expanded);
+    return true;
+}
+bool rb_res_patch_all(uint8_t *data, const RbRes *res, int group, const char *label,
+                      uint32_t location, uint32_t units, uint32_t expanded)
+{
+    bool any = false;
+    for (uint32_t lang = 0; lang < res->total_languages; ++lang) {
+        RbEntry e;
+        if (!rb_res_find(res, lang, group, label, &e)) continue;
+        /* Avoid double-patching a shared table. */
+        if (res->shared && lang > 0) break;
+        rb_res_patch(data, &e, location, units, expanded);
+        any = true;
+    }
+    return any;
+}
+uint8_t *rb_res_read_inline(const RbRes *res, const RbEntry *entry, size_t *out_size)
+{
+    uint32_t tag = entry->location >> 28;
+    if (tag != 12 && tag != 13 && tag != 11) return NULL;
+    uint32_t rel = entry->location & 0x0FFFFFFFu;
+    uint32_t units = entry->units;
+    if (rel > res->size || units > res->size - rel) return NULL;
+    const uint8_t *src = res->data + rel;
+    if (rb_blz4_is(src, units)) {
+        uint8_t *dec = rb_blz4_decode(src, units, entry->expanded);
+        if (!dec) return NULL;
+        if (out_size) *out_size = entry->expanded;
+        return dec;
+    }
+    uint8_t *copy = malloc(units);
+    if (!copy) return NULL;
+    memcpy(copy, src, units);
+    if (out_size) *out_size = units;
+    return copy;
+}
+
+/* ---------------- KST ---------------- */
+bool rb_kst_parse(uint8_t *data, size_t size, RbKst *out)
+{
+    if (!data || size < 32 || memcmp(data, "kst1", 4)) return false;
+    memset(out, 0, sizeof(*out));
+    out->data = data; out->size = size;
+    out->stride = rd32(data + 8); out->count = rd32(data + 12);
+    out->bm_off = rd32(data + 16); out->rows_off = rd32(data + 20);
+    if (out->stride < 2 || out->stride > 4096 || out->bm_off < 24 ||
+        out->bm_off + 8 > out->rows_off || out->rows_off > size) return false;
+    out->pages = rd32(data + out->bm_off); out->max_id = rd32(data + out->bm_off + 4);
+    if (out->pages < 1 || out->pages > 256 || out->max_id > 65535 ||
+        out->bm_off + 8 + out->pages * 36 > out->rows_off) return false;
+    if ((uint64_t)out->rows_off + (uint64_t)out->count * out->stride > size) return false;
+    return true;
+}
+static bool kst_rank(const RbKst *kst, uint16_t id, uint32_t *rank_out)
+{
+    if (id > kst->max_id) return false;
+    uint32_t page = id >> 8, within = id & 255;
+    if (page >= kst->pages) return false;
+    const uint8_t *p = kst->data + kst->bm_off + 8 + page * 36;
+    uint32_t first = rd32(p);
+    uint32_t word = within >> 5, bitpos = 31 - (within & 31);
+    const uint8_t *masks = p + 4;
+    uint32_t m = rd32(masks + word * 4);
+    if (!(m & (1u << bitpos))) return false;
+    uint32_t rank = first;
+    for (uint32_t w = 0; w < word; ++w) rank += (uint32_t)__builtin_popcount(rd32(masks + w * 4));
+    if (bitpos < 31) rank += (uint32_t)__builtin_popcount(m >> (bitpos + 1));
+    *rank_out = rank;
+    return true;
+}
+bool rb_kst_row(const RbKst *kst, uint16_t id, const uint8_t **row, uint32_t *rank)
+{
+    uint32_t r;
+    if (!kst_rank(kst, id, &r) || r >= kst->count) return false;
+    const uint8_t *p = kst->data + kst->rows_off + (size_t)r * kst->stride;
+    if (rd16(p) != id) return false;
+    if (row) *row = p;
+    if (rank) *rank = r;
+    return true;
+}
+const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
+                        char *scratch, size_t scratch_size)
+{
+    const uint8_t *row;
+    if (!scratch || scratch_size < 2) return "";
+    scratch[0] = 0;
+    if (!rb_kst_row(kst, id, &row, NULL)) return scratch;
+    uint32_t ptr = rd32(row + field_off);
+    if (ptr + 2 > kst->size) return scratch;
+    uint16_t n = rd16(kst->data + ptr);
+    if (ptr + 2 + n > kst->size) return scratch;
+    size_t copy = n < scratch_size - 1 ? n : scratch_size - 1;
+    memcpy(scratch, kst->data + ptr + 2, copy);
+    scratch[copy] = 0;
+    return scratch;
+}
+
+typedef struct { uint8_t *data; size_t size, cap; } Buf;
+static bool buf_reserve(Buf *b, size_t extra)
+{
+    if (b->size + extra <= b->cap) return true;
+    size_t cap = b->cap ? b->cap * 2 : 4096;
+    while (cap < b->size + extra) cap *= 2;
+    uint8_t *p = realloc(b->data, cap);
+    if (!p) return false;
+    b->data = p; b->cap = cap;
+    return true;
+}
+static bool buf_append(Buf *b, const void *p, size_t n)
+{
+    if (!buf_reserve(b, n)) return false;
+    memcpy(b->data + b->size, p, n); b->size += n; return true;
+}
+static bool buf_u16(Buf *b, uint16_t v) { uint8_t p[2]; wr16(p, v); return buf_append(b, p, 2); }
+static bool buf_pad16(Buf *b) { while (b->size & 15) { uint8_t z = 0; if (!buf_append(b, &z, 1)) return false; } return true; }
+
+static int collect_ids(const RbKst *kst, uint16_t *ids, int cap)
+{
+    int n = 0;
+    for (uint32_t page = 0; page < kst->pages; ++page) {
+        const uint8_t *p = kst->data + kst->bm_off + 8 + page * 36;
+        const uint8_t *masks = p + 4;
+        for (uint32_t w = 0; w < 8; ++w) {
+            uint32_t m = rd32(masks + w * 4);
+            for (int bit = 31; bit >= 0; --bit) {
+                if (m & (1u << bit)) {
+                    uint16_t id = (uint16_t)(page * 256 + w * 32 + (31 - bit));
+                    if (n < cap) ids[n++] = id;
+                }
+            }
+        }
+    }
+    return n;
+}
+static int cmp_u16(const void *a, const void *b)
+{
+    uint16_t x = *(const uint16_t *)a, y = *(const uint16_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+static const RbEdit *find_edit(const RbEdit *edits, unsigned count, uint16_t id)
+{
+    for (unsigned i = 0; i < count; ++i) if (edits[i].id == id) return edits + i;
+    return NULL;
+}
+static const uint16_t var_offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134};
+static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
+
+bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
+                  uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
+                  char *error, size_t error_cap)
+{
+    memset(out, 0, sizeof(uint8_t *) * RB_LOCALES);
+    memset(out_size, 0, sizeof(size_t) * RB_LOCALES);
+    if (orig[0].stride != 312) { snprintf(error, error_cap, "Unexpected mission KST stride"); return false; }
+    uint16_t ids[1024]; int n = collect_ids(&orig[0], ids, 1024);
+    uint32_t old_max = orig[0].max_id, old_pages = orig[0].pages;
+    int new_n = n;
+    for (unsigned i = 0; i < edit_count; ++i) {
+        if (!edits[i].is_clone) continue;
+        bool exists = false;
+        for (int k = 0; k < n; ++k) if (ids[k] == edits[i].id) exists = true;
+        if (exists) { snprintf(error, error_cap, "Clone ID %u already exists", edits[i].id); return false; }
+        if (new_n >= 1024 || edits[i].id > old_max) {
+            snprintf(error, error_cap, "Clone ID %u outside current KST bitmap", edits[i].id); return false;
+        }
+        ids[new_n++] = edits[i].id;
+    }
+    qsort(ids, (size_t)new_n, sizeof(uint16_t), cmp_u16);
+    if (old_pages != 1 + old_max / 256) { snprintf(error, error_cap, "KST bitmap mismatch"); return false; }
+    for (int lang = 0; lang < RB_LOCALES; ++lang) {
+        const RbKst *src = &orig[lang];
+        if (src->stride != 312 || src->pages != old_pages) { snprintf(error, error_cap, "Locale KST layout differs"); return false; }
+        Buf b = {0};
+        size_t initial = src->size + (size_t)new_n * 312 + (size_t)edit_count * 9000 + 131072;
+        b.data = malloc(initial); if (!b.data) { snprintf(error, error_cap, "Out of memory"); goto fail; }
+        b.cap = initial; b.size = src->rows_off;
+        memcpy(b.data, src->data, src->rows_off);
+        wr32(b.data + 12, (uint32_t)new_n);
+        /* Rebuild the bitmap pages in place. */
+        uint8_t *bm = b.data + src->bm_off;
+        wr32(bm, old_pages); wr32(bm + 4, old_max);
+        memset(bm + 8, 0, old_pages * 36);
+        int cursor = 0;
+        for (uint32_t page = 0; page < old_pages; ++page) {
+            uint8_t *pg = bm + 8 + page * 36;
+            wr32(pg, (uint32_t)cursor);
+            while (cursor < new_n && (ids[cursor] >> 8) == page) {
+                uint32_t id = ids[cursor++];
+                uint32_t within = id & 255;
+                uint32_t word = within >> 5, bitpos = 31 - (within & 31);
+                uint32_t m = rd32(pg + 4 + word * 4) | (1u << bitpos);
+                wr32(pg + 4 + word * 4, m);
+            }
+        }
+        /* Reserve rows before writing pool variables. */
+        size_t rows_bytes = (size_t)new_n * 312;
+        if (!buf_reserve(&b, rows_bytes)) { free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail; }
+        b.size = src->rows_off + rows_bytes;
+        uint8_t *rows = b.data + src->rows_off;
+        size_t pool_off = b.size;
+        for (int i = 0; i < new_n && error; ++i) {
+            uint16_t id = ids[i];
+            const RbEdit *ed = find_edit(edits, edit_count, id);
+            const uint8_t *src_row = NULL;
+            uint16_t source_id = id;
+            if (ed && ed->is_clone && !rb_kst_row(src, id, &src_row, NULL)) {
+                source_id = ed->donor;
+                if (!rb_kst_row(src, source_id, &src_row, NULL)) {
+                    snprintf(error, error_cap, "Missing clone donor %u", ed->donor);
+                    free(b.data); goto fail;
+                }
+            } else if (!rb_kst_row(src, source_id, &src_row, NULL)) {
+                snprintf(error, error_cap, "Missing mission %u in locale %d", source_id, lang);
+                free(b.data); goto fail;
+            }
+            uint8_t row[312];
+            memcpy(row, src_row, 312);
+            wr16(row, id);
+            if (ed && ed->meta_dirty) {
+                wr16(row + 2, ed->time);
+                row[4] = ed->type; row[5] = ed->variant; row[6] = ed->rank; row[7] = ed->field;
+            }
+            for (int vi = 0; vi < 7; ++vi) {
+                uint32_t ptr;
+                if (ed && vi >= 2) {
+                    int fi = vi - 2;
+                    const char *text = ed->str[lang][fi];
+                    size_t len = strnlen(text, RB_MAX_STR);
+                    if (len + 1 > rb_string_caps[fi]) {
+                        snprintf(error, error_cap, "String too long for %s", rb_string_names[fi]);
+                        free(b.data); goto fail;
+                    }
+                    uint32_t new_at = (uint32_t)pool_off;
+                    if (!buf_u16(&b, (uint16_t)(len + 1)) || !buf_append(&b, text, len + 1)) {
+                        free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail;
+                    }
+                    ptr = new_at;
+                } else {
+                    uint32_t old_ptr = rd32(src_row + var_offsets[vi]);
+                    if (old_ptr + 2 > src->size) {
+                        snprintf(error, error_cap, "Bad KST variable pointer"); free(b.data); goto fail;
+                    }
+                    uint16_t count = rd16(src->data + old_ptr);
+                    size_t block = 2 + (size_t)count * var_units[vi];
+                    if (old_ptr + block > src->size) {
+                        snprintf(error, error_cap, "Bad KST variable block"); free(b.data); goto fail;
+                    }
+                    uint32_t new_at = (uint32_t)pool_off;
+                    if (!buf_append(&b, src->data + old_ptr, block)) {
+                        free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail;
+                    }
+                    ptr = new_at;
+                }
+                wr32(row + var_offsets[vi], ptr);
+                pool_off = b.size;
+            }
+            memcpy(b.data + src->rows_off + (size_t)i * 312, row, 312);
+        }
+        (void)rows;
+        (void)pool_off;
+        /* Note: rows area may have moved if buffer reallocated; refresh pointers. */
+        out[lang] = b.data; out_size[lang] = b.size;
+    }
+    return true;
+fail:
+    rb_kst_free_outputs(out);
+    return false;
+}
+void rb_kst_free_outputs(uint8_t *out[RB_LOCALES])
+{
+    for (int i = 0; i < RB_LOCALES; ++i) { free(out[i]); out[i] = NULL; }
+}
+
+/* ---------------- TR2 ---------------- */
+static uint32_t type_width(const char *type)
+{
+    if (!strcmp(type, "INT8") || !strcmp(type, "UINT8")) return 1;
+    if (!strcmp(type, "INT16") || !strcmp(type, "UINT16")) return 2;
+    if (!strcmp(type, "INT32") || !strcmp(type, "UINT32") || !strcmp(type, "FLOAT32")) return 4;
+    return 0;
+}
+bool rb_tr2_parse(uint8_t *data, size_t size, RbTr2 *out)
+{
+    static const uint8_t magic[8] = {'.','t','r','2',0x02,0x00,0xdf,0x07};
+    if (!data || size < 64 || memcmp(data, magic, 8)) return false;
+    memset(out, 0, sizeof(*out));
+    out->data = data; out->size = size;
+    uint32_t start = rd32(data + 56), fields = rd32(data + 60);
+    if (start != 64 || !fields || fields > RB_TR2_MAX_COLUMNS || start + fields * 20 > size) return false;
+    out->fields = fields;
+    uint32_t at = start + fields * 20;
+    if (at + 4 > size) return false;
+    uint32_t count = rd32(data + at);
+    out->count = count;
+    if (at + 4 + (uint64_t)count * 4 > size) return false;
+    for (uint32_t i = 0; i < fields; ++i) {
+        uint32_t d = start + i * 20;
+        uint32_t pos = rd32(data + d + 4), flags = rd32(data + d + 8);
+        if (!pos || pos + 128 > size) return false;
+        uint32_t key_len = 0;
+        while (key_len < 47 && data[pos + key_len]) ++key_len;
+        memcpy(out->col[i].name, data + pos, key_len); out->col[i].name[key_len] = 0;
+        uint32_t tpos = pos + 64, tlen = 0;
+        while (tlen < 47 && data[tpos + tlen]) ++tlen;
+        memcpy(out->col[i].type, data + tpos, tlen); out->col[i].type[tlen] = 0;
+        out->col[i].pos = pos; out->col[i].flags = flags;
+        out->col[i].width = type_width(out->col[i].type);
+        if (pos + 128 + (uint64_t)(count + 1) * 4 > size) return false;
+        if (rd32(data + pos + 124) != count) return false;
+        out->col[i].offsets_pos = pos + 128;
+        /* Validate offsets. */
+        uint32_t prev = 0;
+        for (uint32_t r = 0; r <= count; ++r) {
+            uint32_t off = rd32(data + pos + 128 + r * 4);
+            if (off < prev || off > size - pos) return false;
+            prev = off;
+        }
+    }
+    return true;
+}
+int rb_tr2_column(const RbTr2 *tr2, const char *name)
+{
+    for (uint32_t i = 0; i < tr2->fields; ++i)
+        if (!strcmp(tr2->col[i].name, name)) return (int)i;
+    return -1;
+}
+const uint8_t *rb_tr2_cell(const RbTr2 *tr2, int col, uint32_t row, uint32_t *len)
+{
+    if (col < 0 || (uint32_t)col >= tr2->fields || row >= tr2->count) return NULL;
+    const RbTr2 *t = tr2;
+    uint32_t a = rd32(t->data + t->col[col].offsets_pos + row * 4);
+    uint32_t b = rd32(t->data + t->col[col].offsets_pos + (row + 1) * 4);
+    if (b < a || t->col[col].pos + b > t->size) return NULL;
+    if (len) *len = b - a;
+    return t->data + t->col[col].pos + a;
+}
+const char *rb_tr2_text(const RbTr2 *tr2, int col, uint32_t row, char *buf, size_t cap)
+{
+    if (!buf || !cap) return "";
+    buf[0] = 0;
+    uint32_t len = 0;
+    const uint8_t *p = rb_tr2_cell(tr2, col, row, &len);
+    if (!p) return buf;
+    size_t n = strnlen((const char *)p, len);
+    if (n >= cap) n = cap - 1;
+    memcpy(buf, p, n); buf[n] = 0;
+    return buf;
+}
+bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
+                    const char *const replacement[], uint8_t **out, size_t *out_len)
+{
+    if (!orig || !out) return false;
+    uint32_t fields = orig->fields, count = row_count;
+    Buf b = {0};
+    if (!buf_append(&b, orig->data, 64)) return false;
+    if (!buf_reserve(&b, fields * 20 + 4 + count * 4 + 16)) { free(b.data); return false; }
+    memset(b.data + b.size, 0, fields * 20);
+    b.size += fields * 20;
+    if (!buf_append(&b, &(uint8_t[4]){(uint8_t)count, (uint8_t)(count >> 8), (uint8_t)(count >> 16), (uint8_t)(count >> 24)}, 4)) { free(b.data); return false; }
+    uint32_t ids_off = 64 + fields * 20 + 4;
+    if (ids_off + count * 4 > orig->size) { free(b.data); return false; }
+    if (!buf_append(&b, orig->data + ids_off, count * 4)) { free(b.data); return false; }
+    if (!buf_pad16(&b)) { free(b.data); return false; }
+    for (uint32_t c = 0; c < fields; ++c) {
+        Buf col = {0};
+        if (orig->col[c].pos + 128 > orig->size) { free(col.data); free(b.data); return false; }
+        if (!buf_append(&col, orig->data + orig->col[c].pos, 128)) { free(col.data); free(b.data); return false; }
+        wr32(col.data + 124, count);
+        if (orig->col[c].width) {
+            uint16_t maximum = rd16(col.data + 118);
+            if (c == (uint32_t)replace_col && replacement) {
+                for (uint32_t r = 0; r < count; ++r) {
+                    size_t len = strlen(replacement[r]) + 1;
+                    uint32_t units = (uint32_t)(len / orig->col[c].width);
+                    if (units > maximum && units <= 0xffff) maximum = (uint16_t)units;
+                }
+            } else {
+                for (uint32_t r = 0; r < count && r < orig->count; ++r) {
+                    uint32_t len = 0; rb_tr2_cell(orig, (int)c, r, &len);
+                    uint32_t units = len / orig->col[c].width;
+                    if (units > maximum && units <= 0xffff) maximum = (uint16_t)units;
+                }
+            }
+            wr16(col.data + 118, maximum);
+        }
+        size_t first = 136 + 4 * count;
+        if (!buf_reserve(&col, first)) { free(col.data); free(b.data); return false; }
+        while (col.size < first) { uint8_t z = 0; col.data[col.size++] = z; }
+        for (uint32_t r = 0; r < count; ++r) {
+            wr32(col.data + 128 + r * 4, (uint32_t)col.size);
+            if (c == (uint32_t)replace_col && replacement) {
+                size_t len = strlen(replacement[r]) + 1;
+                if (!buf_append(&col, replacement[r], len)) { free(col.data); free(b.data); return false; }
+            } else {
+                uint32_t len = 0;
+                const uint8_t *cell = r < orig->count ? rb_tr2_cell(orig, (int)c, r, &len) : NULL;
+                if (cell) { if (!buf_append(&col, cell, len)) { free(col.data); free(b.data); return false; } }
+            }
+        }
+        wr32(col.data + 128 + count * 4, (uint32_t)col.size);
+        if (!buf_pad16(&col)) { free(col.data); free(b.data); return false; }
+        uint8_t *d = b.data + 64 + c * 20;
+        wr32(d, c); wr32(d + 4, (uint32_t)b.size); wr32(d + 8, orig->col[c].flags);
+        wr32(d + 12, (uint32_t)col.size); wr32(d + 16, (uint32_t)col.size);
+        if (!buf_append(&b, col.data, col.size)) { free(col.data); free(b.data); return false; }
+        free(col.data);
+    }
+    *out = b.data; if (out_len) *out_len = b.size;
+    return true;
+}

@@ -1,0 +1,41 @@
+#ifndef GE2RB_GAME_H
+#define GE2RB_GAME_H
+
+#include "rb_format.h"
+#include <stdio.h>
+
+typedef struct {
+    FILE *package, *patch;
+    uint8_t *sys_buf, *menu_buf, *game_buf, *base_buf, *db_buf;
+    size_t sys_size, menu_size, game_size, base_size, db_size;
+    RbRes sys_res, menu_res, game_res, base_res, db_res;
+    bool opened;
+} RbGame;
+
+bool rb_game_open(RbGame *game, char *error, size_t error_cap);
+void rb_game_close(RbGame *game);
+
+bool rb_game_kst(RbGame *game, uint8_t *kst_data[RB_LOCALES], size_t kst_sizes[RB_LOCALES],
+                 RbKst docs[RB_LOCALES], char *error, size_t error_cap);
+
+typedef struct {
+    uint8_t *module_buf;
+    size_t module_size;
+    RbRes res;
+    uint8_t *tr2_data[RB_LOCALES];
+    size_t tr2_size[RB_LOCALES];
+    RbTr2 tr2[RB_LOCALES];
+    unsigned rows;
+    uint32_t ids[RB_MAX_ENEMIES];
+    char internal[RB_MAX_ENEMIES][64];
+    char display[RB_MAX_ENEMIES][RB_LOCALES][64];
+} RbEnemies;
+
+bool rb_game_enemies_load(RbGame *game, uint16_t mission_id, RbEnemies *out,
+                          char *error, size_t error_cap);
+void rb_game_enemies_free(RbEnemies *enemies);
+
+bool rb_game_build(RbGame *game, const RbEdit *edits, unsigned edit_count,
+                   char *message, size_t message_cap);
+
+#endif

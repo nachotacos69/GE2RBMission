@@ -12,7 +12,7 @@
 enum { ATLAS = 2048, CELL = 32, COLUMNS = ATLAS / CELL, CACHE = COLUMNS * COLUMNS - 1,
        HASH = 8192, MAX_VERTICES = 32766, MAX_RUNS = 128 };
 #ifndef DATA_DIR
-#define DATA_DIR "ux0:data/GE2Mission"
+#define DATA_DIR "ux0:data/GE2RBMission"
 #endif
 typedef struct { unsigned code, pixels; int left, top, advance; } Glyph;
 static Glyph glyphs[CACHE];
@@ -34,8 +34,8 @@ static unsigned vertex_count, run_count;
 static UiStats stats;
 static GLuint map_atlas;
 static GLuint control_atlas;
-static int map_pictures[21];
-static char map_names[21][88];
+static int map_pictures[72];
+static char map_names[72][88];
 
 static void quad(GLuint texture, float x, float y, float w, float h,
                  float u, float v, float uw, float vh, uint32_t color)
@@ -201,40 +201,45 @@ int ui_load_maps(const char *path)
 {
     FILE *file = fopen(path, "rb");
     if (!file) { log_write("Map atlas unavailable: %s", path); return 0; }
-    uint8_t header[32];
-    unsigned size = 21 * 96 + 512 * 512 * 4;
-    if (fread(header, 1, 32, file) != 32 || memcmp(header, "GE2VM001", 8) ||
-        little32(header + 8) != 21 || little32(header + 12) != 512 || little32(header + 16) != 512 ||
-        little32(header + 20) != 15 || little32(header + 24) != size) {
-        fclose(file); log_write("Invalid map atlas header"); return 0;
+    uint8_t header[44];
+    const unsigned tile_w = 384, tile_h = 96, tiles = 30, cols = 4, rows = 8, fields = 72;
+    const unsigned aw = 1536, ah = 768;
+    const unsigned payload = fields * 2 + aw * ah * 4;
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) || memcmp(header, "GE2RBM01", 8)) {
+        fclose(file); log_write("Invalid GE2RB map atlas header"); return 0;
     }
-    uint8_t *data = malloc(size);
-    int ok = data && fread(data, 1, size, file) == size && fgetc(file) == EOF;
+    if (little32(header + 8) != tile_w || little32(header + 12) != tile_h ||
+        little32(header + 16) != tiles || little32(header + 20) != cols ||
+        little32(header + 24) != rows || little32(header + 28) != fields ||
+        little32(header + 32) != aw || little32(header + 36) != ah) {
+        fclose(file); log_write("Unexpected GE2RB map atlas geometry"); return 0;
+    }
+    uint8_t *data = malloc(payload);
+    int ok = data && fread(data, 1, payload, file) == payload && fgetc(file) == EOF;
     fclose(file);
     if (ok) {
         uint32_t sum = 2166136261u;
-        for (unsigned i = 0; i < size; ++i) sum = (sum ^ data[i]) * 16777619u;
-        ok = sum == little32(header + 28);
-    }
-    for (unsigned i = 0; ok && i < 21; ++i) {
-        const uint8_t *row = data + i * 96;
-        int picture = (int32_t)little32(row + 4);
-        ok = little32(row) == i && picture >= -1 && picture < 15 && memchr(row + 8, 0, 88);
+        for (unsigned i = 0; i < payload; ++i) sum = (sum ^ data[i]) * 16777619u;
+        ok = sum == little32(header + 40);
     }
     if (ok) {
-        for (unsigned i = 0; i < 21; ++i) {
-            map_pictures[i] = (int32_t)little32(data + i * 96 + 4);
-            memcpy(map_names[i], data + i * 96 + 8, 88);
+        for (unsigned i = 0; i < fields; ++i) {
+            int16_t pic = (int16_t)(data[i * 2] | (uint16_t)data[i * 2 + 1] << 8);
+            map_pictures[i] = pic;
+            map_names[i][0] = 0;
+            if (pic < -1 || pic >= (int)tiles) ok = 0;
         }
+    }
+    if (ok) {
         glGenTextures(1, &map_atlas);
         glBindTexture(GL_TEXTURE_2D, map_atlas);
         texture_parameters();
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 512, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE, data + 21 * 96);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, aw, ah, 0, GL_RGBA, GL_UNSIGNED_BYTE, data + fields * 2);
         ok = glGetError() == GL_NO_ERROR;
         if (!ok) { glDeleteTextures(1, &map_atlas); map_atlas = 0; }
     }
     free(data);
-    log_write("Map atlas %s: %s", ok ? "loaded (15 pictures)" : "rejected", path);
+    log_write("Map atlas %s: %s", ok ? "loaded (30 wallpapers)" : "rejected", path);
     return ok;
 }
 
@@ -276,7 +281,7 @@ void ui_button(unsigned button, int x, int y, int size)
 void ui_loading(const char *message, unsigned current, unsigned total)
 {
     ui_begin();
-    ui_text_box(70, 142, 820, 48, 28, 0xfff7e6d5, "GE2 Mission Editor");
+    ui_text_box(70, 142, 820, 48, 28, 0xfff7e6d5, "GE2RB Mission Editor");
     ui_text_box(70, 212, 820, 60, 22, 0xffc0db52, message);
     ui_fill(70, 302, 820, 12, 0xff2f1f15);
     if (total) ui_fill(70, 302, 820.0f * current / total, 12, 0xffc0db52);
@@ -306,15 +311,15 @@ void ui_compile_progress(const char *phase,unsigned current,unsigned total,
 
 const char *ui_map_name(unsigned field)
 {
-    return field < 21 && map_names[field][0] ? map_names[field] : "Unknown field";
+    return field < 72 && map_names[field][0] ? map_names[field] : "Field";
 }
 
 void ui_map(unsigned field, int x, int y, int width)
 {
-    if (map_atlas && field < 21 && map_pictures[field] >= 0) {
+    if (map_atlas && field < 72 && map_pictures[field] >= 0) {
         unsigned picture = (unsigned)map_pictures[field];
-        quad(map_atlas, x, y, width, width / 4.0f, (picture % 2) / 2.0f,
-             (picture / 2) / 8.0f, 0.5f, 0.125f, 0xffffffff);
+        quad(map_atlas, x, y, width, width / 4.0f, (picture % 4) / 4.0f,
+             (picture / 4) / 8.0f, 0.25f, 0.125f, 0xffffffff);
     } else {
         ui_fill(x, y, width, width / 4.0f, 0xff2f1f15);
         ui_text(x + 8, y + 8, 2, 0xffbba392, "Map preview unavailable");
