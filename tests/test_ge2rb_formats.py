@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Read-only checks for PCSE00789 RES/blz4/TR2/KST containers."""
+import hashlib
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from blz4 import decode as blz4_decode, encode as blz4_encode, is_blz4
+from ge2rb_game import GameTree
+from ge2rb_kst import Kst
+from ge2rb_tr2 import Tr2
+
+
+def main():
+    with GameTree() as game:
+        assert game.system.lang_count == game.menu.lang_count == game.game.lang_count == 3
+        assert game.db.lang_count == 3 and game.system.data_start == 0x1bbb0
+        tables = []
+        for lang in range(3):
+            raw = game.db.read_entry(game.db.find(lang, 2, 'mission.kst'))
+            table = Kst(raw, 312)
+            assert len(table.rows) == 955 and table.pool == 302420
+            tables.append(table)
+        assert sorted(tables[0].rows) == sorted(tables[1].rows) == sorted(tables[2].rows)
+        titles = [tables[l].mission(560)['title'] for l in range(3)]
+        assert titles == ['Basic Training 1', 'Entraînement de base\xa01', 'Entrenamiento básico 1']
+        assert tables[0].mission(20853)['title'] == 'Dance of the Dragons'
+        assert tables[1].mission(20853)['title'] == 'Dance des dragons'
+        assert tables[2].mission(20853)['title'] == 'Baile de dragones'
+        for ident in (560, 562, 20853, 31298):
+            rows = [tables[l].rows[ident] for l in range(3)]
+            for off in range(0, 292, 4):
+                assert rows[0][off:off + 4] == rows[1][off:off + 4] == rows[2][off:off + 4]
+        bgm = []
+        for lang in range(3):
+            raw = game.db.read_entry(game.db.find(lang, 2, 'data-GameData-g999_Base-db-mission-Tr2-mission_bgm.tr2'))
+            table = Tr2(raw)
+            assert len(table.ids) == 49 and table.column_list == [
+                'mission_bgm_name', 'mission_bgm_anagura_progress', 'mission_bgm_resource_id']
+            bgm.append(table.cell_by_id('mission_bgm_name', 2).rstrip(b'\0').decode())
+        assert bgm == ["Blood's Guidance", 'La Voie du sang', 'Guía de Sangre']
+        raw = game.db.read_entry(game.db.find(0, 2, 'mission.kst'))
+        entry = game.db.find(0, 2, 'mission.kst')
+        store, at, size = game.db.extent(entry)
+        stored = store.read(at, size)
+        assert is_blz4(stored) and blz4_encode(raw) == stored
+        assert hashlib.md5(blz4_decode(stored)).digest() == stored[16:32]
+        module = game.mission_module(562)
+        assert module.lang_count == 3
+        tree = game.game.child(game.game.find(0, 0, 'god_game_tree_rls.res'))
+        assert tree.table_count == 1 and tree.lang_count == 3
+        assert [e.label for e in tree.entries[2][1]] == ['tree.self']
+        index = next(i for i, e in enumerate(module.entries[0][2]) if e.label.endswith('en_base.tr2'))
+        assert module.entries[0][2][index].location != module.entries[1][2][index].location
+        for lang in range(3):
+            entry = module.find(lang, 2, 'quest_flow.tr2')
+            table = Tr2(module.read_entry(entry))
+            assert len(table.ids) == 4
+            values = [table.cell_by_id('quest_flow_enemy_entry_volume', ident).rstrip(b'\0').decode() for ident in table.ids]
+            assert all(v for v in values)
+    print('GE2RB formats passed: 3-language RES tables, blz4 exact roundtrip, 955-row 312-byte KST and 49-row localized TR2.')
+
+
+if __name__ == '__main__':
+    main()

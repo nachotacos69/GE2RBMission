@@ -56,8 +56,19 @@ All game inputs are read-only. Never modify `/storage/emulated/0/GE2RB/`, `/stor
 - PS Vita executable/module patching must use ARMv7/Thumb-2 instructions appropriate to the site's execution mode, including correct VFP/NEON and interworking behavior. There is no PSP/MIPS rule in this project.
 - Host scripts generate executable/module patches during build; do not embed executable patching in the runtime editor until a verified workflow exists. Verify exact input hashes, program headers and segment contents before shipping.
 - Reuse only the generic Vita UI layer copied under `src/PSVITA/` (`ui.*`, `keyboard.*`, `log.*`, `storage.*`); build new GE2RB catalog, resource, compiler and mission code in this repository.
-- VIitaSDK is installed under `$HOME/vitasdk`; `VITASDK` is exported in `.bashrc`. Keep target ARMv7 binaries separate from host AArch64 compatibility tooling.
+- VitaSDK is installed under `$HOME/vitasdk`; `VITASDK` is exported in `.bashrc`. Keep target ARMv7 binaries separate from host AArch64 compatibility tooling.
 - Use native Termux tools and keep dependencies reproducible. Do not copy whole game archives into the workspace.
+
+## Provider request limit (1000 input items)
+
+The model provider rejects a request once its conversation `input` holds more than 1000 items; every user/assistant message part, tool call and tool result adds items, so a long session can fail even when individual outputs look small. Do not wait for that failure to recover manually.
+
+- Keep a concise live handoff in `research/PSVITA/STATUS.md` (current milestone, verified findings, running jobs, next commands, open questions). Update it after each milestone so a fresh session can resume by reading only that file and an optional `git diff --stat`.
+- Prefer fewer, batched tool calls: combine related shell probes into one script with a bounded summary instead of dozens of tiny calls. Never print a whole pseudocode export, resource tree, JSON dump or session log; query it with `tools/query_decompiled.py` or `grep`/Python filters and cap output lines explicitly.
+- Use `tools/query_decompiled.py <module> --functions|--function|--search|--strings|--nids ...` for Ghidra exports; it enforces line/character budgets and truncation notices. Pass `--lines`/`--rows` only as large as needed.
+- When a session becomes long or context feels bloated (roughly >100 tool calls or repeated large outputs), finish the current atomic step, write `research/PSVITA/STATUS.md`, and start a fresh session with: `continue GE2RBMission from research/PSVITA/STATUS.md`. Do not paste old transcripts back in.
+- Delegate broad reconnaissance (searching big exports, scanning resource catalogs, summarizing many functions) to subagents; they get a fresh item budget and should return only concise findings with file/address citations. Keep the main session for decisions, edits and verification.
+- Never load a full session markdown file into context (older sessions can be tens of MB); use `grep -n '^## User'`, `tail -c`, or `tools/query_decompiled.py`-style bounded extraction instead.
 
 ## Input hygiene, logging and cleanup
 
