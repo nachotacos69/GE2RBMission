@@ -12,11 +12,11 @@ Updated: 2026-12-20 (during first continuation session after interruption)
    python3 -B tools/query_decompiled.py eboot --report
    ```
 
-   `analyze_vita_modules.sh` is running serially: `eboot.bin.elf` first, then
-   `god`, `god_menu`, `god_game`, `god_g998_Result`, `god_g999_Base`,
-   `missionorder`, `god_g000_Field`. One Ghidra writer at a time. Do not start
-   another until the status shows all DONE/FAILED. Logs are in
-   `$HOME/GE2RB_USA/logs/`.
+   Completed exports (all exit=0): `eboot.bin.elf` (15,569 functions,
+   17.4 MB pseudocode), `god`, `god_menu`, `god_game`, `god_g998_Result`,
+   `god_g999_Base`, `missionorder`. Last job running: `god_g000_Field` (started
+   06:52 local). One Ghidra writer at a time; wait for all DONE/FAILED before
+   launching another. Logs are in `$HOME/GE2RB_USA/logs/`.
 
 2. Query pseudocode with `tools/query_decompiled.py <module> ...` (bounded
    output; never cat the full `.c` export). Start with `.res` loader / language

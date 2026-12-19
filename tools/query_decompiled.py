@@ -21,7 +21,7 @@ def resolve(module):
             stem = stem[: -len(suffix)]
     if stem == "eboot":
         stem = "eboot.bin"
-    for candidate in (module, stem, stem + ".elf", stem + ".bin.elf"):
+    for candidate in (module, stem, stem + ".elf", stem + ".bin.elf", stem + ".self.elf"):
         path = WORKSPACE / f"{candidate}.c"
         if path.exists():
             return candidate
