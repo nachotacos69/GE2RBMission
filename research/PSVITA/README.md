@@ -36,7 +36,12 @@ system_update.res (root, 3 language tables)
 The base `system.res` and `package.rdp` copy of `god_menu.res` are separate
 from the active patched hierarchy; readers/tests should use `system_update.res`.
 Selector observed mapping: `4 = package.rdp`, `6 = patch.rdp`, `C/D = inline in
-the selected RES envelope`, `0 = null`. Selector `3` is loose-file records.
+the selected RES envelope (or its linked master)`, `0 = null`. Selector `3` is
+loose-file records. Patch envelopes store directory tables and carry master
+links at header `0x14` (selector + 2048-byte block offset) and `0x18` (master
+span) to the full base envelope in `package.rdp`; inline payloads beyond the
+patch span resolve in that master (confirmed in `FUN_810189b4`, `FUN_81017f88`
+and handled by `vita_res.Res`).
 The `patch.rdp` file is 5,070,848 bytes in this dump and matches the supplied
 `/storage/emulated/0/GE2RB/patch.rdp`.
 

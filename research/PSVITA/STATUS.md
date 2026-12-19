@@ -40,6 +40,15 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   (game+menu), `god_g996_DlcError.res`, `god_m000_Boot.res`,
   `god_m002_Movie.res`, `god_m999_Error.res`. Loader semantics of `0x0c`/`0x1c`
   need decompiled confirmation.
+- Master-link fields `0x14` (store selector + 2048-byte block offset) and
+  `0x18` (master span) were confirmed from `FUN_810189b4`/`FUN_81017f88`: patch
+  `god_menu.res` links `(0x40135a83, 0x1211d0)` -> package.rdp @ 0x9ad41800;
+  patch `god_game.res` links `(0x40134c47, 0x6b92b0)` -> package.rdp @
+  0x9a623800 (7,049,904 bytes) and patch `god_g999_Base.res` ->
+  `(0x400c93ba, 0x766220)`. Patch envelopes contain only directory tables;
+  inline selector C/D payloads with offsets beyond the patch span resolve
+  inside the linked master envelope (e.g. `skill.kst` now reads and parses).
+  `vita_res.Res` handles this routing and tests cover it.
 - `blz4`: 32-byte header (`blz4`, i32 size, 8 zero, MD5), rotated 64 KiB zlib
   blocks; level 9/memLevel 8 reproduces stock `mission.kst` bytes exactly.
 - `mission.kst`: 3 localized inline blz4 blobs in `default_db.res` group 2;

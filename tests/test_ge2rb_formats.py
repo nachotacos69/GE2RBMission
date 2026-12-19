@@ -46,6 +46,12 @@ def main():
         stored = store.read(at, size)
         assert is_blz4(stored) and blz4_encode(raw) == stored
         assert hashlib.md5(blz4_decode(stored)).digest() == stored[16:32]
+        assert game.menu.link == (0x40135a83, 0x1211d0)
+        assert game.game.link == (0x40134c47, 0x6b92b0)
+        assert game.system.link == (0, 0)
+        skill = game.game.find(0, 2, 'skill.kst')
+        skill_raw = game.game.read_entry(skill)
+        assert skill_raw[:4] == b'kst1' and len(skill_raw) == skill.expanded
         module = game.mission_module(562)
         assert module.lang_count == 3
         assert module.label.endswith('562_Park_NormalRank01.res')

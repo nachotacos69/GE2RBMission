@@ -66,6 +66,16 @@ class Res:
         self.table_count = u32(header, 0x1c)
         self.data_start = u32(header, 0x10)
         self.link = struct.unpack_from('<II', header, 0x14)
+        self.master = None
+        if self.link[0]:
+            master_tag = self.link[0] >> 28
+            master_store = stores.get(master_tag)
+            master_size = self.link[1]
+            master_at = (self.link[0] & 0x0fffffff) * 2048
+            if (master_store is None or master_size <= 0 or
+                    master_at + master_size > master_store.size):
+                raise ValueError(f'{label}: invalid master link {self.link[0]:#x}/{master_size:#x}')
+            self.master = (master_store, master_at, master_size)
         if not 1 <= self.table_count <= 6 or not 1 <= self.total_languages <= 6 or self.data_start > span:
             raise ValueError(f'{label}: invalid multi-language header')
         desc = []
@@ -129,9 +139,15 @@ class Res:
         size = entry.stored_size
         if tag in (12, 13):
             rel = entry.location & 0x0fffffff
-            if rel + size > self.span:
-                raise ValueError(f'{self.label}: inline {entry.label} exceeds resource')
-            return self.store, self.offset + rel, size
+            if rel + size <= self.span:
+                return self.store, self.offset + rel, size
+            # Patched Pres envelopes store only updated directory tables and
+            # link to the full base envelope via header fields 0x14/0x18.
+            if self.master is not None:
+                master_store, master_at, master_size = self.master
+                if rel + size <= master_size:
+                    return master_store, master_at + rel, size
+            raise ValueError(f'{self.label}: inline {entry.label} exceeds resource and master')
         if tag == 3:
             return None
         if tag == 0 and entry.location == 0 and size == 0:
