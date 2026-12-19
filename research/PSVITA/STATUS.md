@@ -12,16 +12,24 @@ Updated: 2026-12-20 (during first continuation session after interruption)
    python3 -B tools/query_decompiled.py eboot --report
    ```
 
-   Completed exports (all exit=0): `eboot.bin.elf` (15,569 functions,
-   17.4 MB pseudocode), `god`, `god_menu`, `god_game`, `god_g998_Result`,
-   `god_g999_Base`, `missionorder`. Last job running: `god_g000_Field` (started
-   06:52 local). One Ghidra writer at a time; wait for all DONE/FAILED before
-   launching another. Logs are in `$HOME/GE2RB_USA/logs/`.
+   Completed exports (all exit=0; pseudocode/logs in `$HOME/GE2RB_USA/`):
+   `eboot.bin.elf` (15,569 funcs, 17.4 MB C), `god` (3,110, 1
+   decompile failure), `god_menu` (66), `god_game` (94), `god_g998_Result`
+   (1,225), `god_g999_Base` (5,314, 3 failures), `missionorder` (766),
+   `god_g000_Field` (4,115, 2 failures). All 8 requested modules are done.
+   `resolved_nids=0` in reports because game-private exports keep `main_*` /
+   `god_*` NID names; source function names are recoverable from embedded
+   assert literals (e.g. `src/lib/kst.c`, `godDB_copyMissionFromDB`) and
+   `--xrefs` maps string references to function addresses. One Ghidra writer
+   at a time; logs are in `$HOME/GE2RB_USA/logs/`.
 
 2. Query pseudocode with `tools/query_decompiled.py <module> ...` (bounded
-   output; never cat the full `.c` export). Start with `.res` loader / language
-   tables in `eboot`, then `god` / `god_menu` / `missionorder` / KST and mission
-   module binding.
+   output; never cat the full `.c` export). Useful modes: `--report`,
+   `--functions REGEX`, `--function ADDR_OR_NAME_REGEX`, `--strings REGEX`,
+   `--xrefs REGEX` (maps code refs to containing functions), `--search REGEX`
+   with context. `god`, `missionorder`, `god_g999_Base`, etc resolve by short
+   module name. Note Ghidra exports cross-module/private exports as
+   `main_<NID>`/`god_<NID>`; locate callers by searching those names.
 
 3. Record confirmed layouts and pseudocode citations in
    `research/PSVITA/README.md` (or a new topic file) and update this handoff.
