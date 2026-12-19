@@ -96,7 +96,9 @@ byte-for-byte (zlib level 9, memLevel 8).
 ## Mission KST (PCSE00789)
 
 The active `mission.kst` is group 2 slot 0 of `default_db.res`; each of the
-three locale tables carries its own inline blz4 blob and payload:
+three locale tables carries its own inline blz4 blob and payload. (Updated
+field layout from decompiled `godDB_copyMissionFromDB` and eboot `src/lib/kst.c`
+is recorded in `STATUS.md`; KST module binding is `mission_id % 10000`.)
 
 | locale | inline location | stored | expanded | SHA-256 prefix |
 | --- | --- | ---: | ---: | --- |

@@ -51,13 +51,37 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   `state_meta_info.emi`, `event.dat`; `Res.find` requires unique labels so use
   direct entry iteration when duplicates are possible). Group 5 has 27 tables,
   group 6 three strings.
-- KST <-> module binding: game group 0 has 747 entries (735 numeric mission
-  prefixes, IDs 560..1312). KST has 955 rows; only 195 IDs directly intersect
-  module prefixes. KST rows such as 10815, 20853, 31298 have no same-ID module,
-  so a mission row must carry/indirect a module key (candidate row bytes around
-  `0x08..0x17` and fields `0x14/0x16`; e.g. 20853 has u16 `0x16=345`, 31298 has
-  790, 10815 has 307) — confirm via decompiled missionorder/eboot code. Do not
-  guess the binding.
+- KST <-> module binding solved: **module archive prefix = `mission_id % 10000`**.
+  All 955 KST rows resolve to exactly one of the 735 numeric modules in
+  `god_game.res` group 0 (13 modules are referenced by no KST row). Examples:
+  10815 -> `815_Dam_NormalRank07.res`, 20853 ->
+  `853_EDEN_after_DlcChallenge25.res`, 31298 ->
+  `1298_EDEN_after_DlcChallenge675.res`. `GameTree.mission_module` and tests
+  updated.
+- KST row layout confirmed from `god` module `godDB_copyMissionFromDB`
+  (`god_D01741C9` @ 81017532) + eboot `kst.c` accessors:
+  - KST header: `kst1`, u32 version=0 at +4, stride +8, count +0xc, bitmap
+    offset +0x10, rows offset +0x14. Bitmap: page count + max ID, then pages of
+    36 bytes (`rank_start` + 8 mask words, 256 IDs/page). Accessors in eboot:
+    `main_7E6FD23D`@81003038 open (magic+version), `main_71D1F6DE`@81002f10
+    fetch row pointer by key, `main_132AA654`@81002fa2 fetch row by index,
+    `main_899A2539`@81002fe8 string copy / `main_3EA459E5`@81002fda variable
+    element pointer; rank helper `FUN_81002e22`/`main_68DD57A1`@81002eaa.
+  - `mission.kst` row: u16 ID +0x00, u16 time limit +0x02, bytes +0x04 type,
+    +0x05 variant, +0x06 rank, +0x07 field map; u16 fixed fields +0x08..+0x1b
+    (notably +0x16 varies per mission, +0x18=1032, +0x1a=515 in all sampled
+    rows); +0x1c 32*u16 IDs (e.g. 65501 sentinel or equipment_enhancement.kst
+    keys like 1993/3857); +0x5c/+0x7c/+0x9c three 32-byte int8 arrays;
+    +0xbc..+0xe7 fixed fields; +0xe8 u8 count; +0x11c/+0x120/+0x124/+0x128/
+    +0x12c/+0x130/+0x134 are u32 variable offsets (u16 length prefix + payload;
+    +0x124 title, +0x128 description, +0x12c field name, +0x130 objective,
+    +0x134 extra label, +0x11c u16 enemy icon ID array). +0x0c/+0x16 field
+    meanings still open (not required for module lookup).
+- Other KSTs: `equipment_enhancement.kst` parses (stride 40, 2012 rows, contains
+  1993). `oracle_chip.kst`/`oracle_chip_no_ag.kst` headers have stride 64,
+  count*stride + rows_offset = file length + 1 (validation anomaly to resolve);
+  `oracle_cell.kst` (stride 20) fails row-ID bitmap validation; `skill*.kst`
+  read errors on `Res.read` inline extents exceed resource (parser edge case).
 - Tests pass: `python3 -B tests/test_ge2rb_formats.py`.
 
 ## New tooling for input-limit safety

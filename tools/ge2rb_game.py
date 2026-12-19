@@ -30,7 +30,9 @@ class GameTree:
         self.result = self.game.child(self.game.find(0, 0, 'god_g998_Result.res'))
 
     def mission_module(self, mission_id, lang=0):
-        prefix = f'{mission_id}_'
+        # Mission module archives are named <mission_id % 10000>_<map>_<rank>.res
+        # (higher mission ID digits select the expansion/DLC mission slot).
+        prefix = f'{mission_id % 10000}_'
         hits = [e for e in self.game.entries[lang][0] if e.label.startswith(prefix)]
         if len(hits) != 1:
             raise ValueError(f'mission {mission_id}: expected one module archive, got {len(hits)}')

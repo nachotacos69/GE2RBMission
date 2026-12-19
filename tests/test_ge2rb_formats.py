@@ -48,6 +48,10 @@ def main():
         assert hashlib.md5(blz4_decode(stored)).digest() == stored[16:32]
         module = game.mission_module(562)
         assert module.lang_count == 3
+        assert module.label.endswith('562_Park_NormalRank01.res')
+        assert game.mission_module(10815).label.endswith('815_Dam_NormalRank07.res')
+        assert game.mission_module(20853).label.endswith('853_EDEN_after_DlcChallenge25.res')
+        assert game.mission_module(31298).label.endswith('1298_EDEN_after_DlcChallenge675.res')
         tree = game.game.child(game.game.find(0, 0, 'god_game_tree_rls.res'))
         assert tree.table_count == 1 and tree.lang_count == 3
         assert [e.label for e in tree.entries[2][1]] == ['tree.self']

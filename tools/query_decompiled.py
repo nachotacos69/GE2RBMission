@@ -5,6 +5,7 @@ Large pseudocode exports must never be printed whole.  Every query here has a
 hard output budget (lines and characters) and reports when it truncated.
 """
 import argparse
+import bisect
 import re
 import sys
 from pathlib import Path
@@ -77,6 +78,59 @@ def strings_report(module, pattern, max_rows):
                 if seen >= max_rows:
                     print(f"... truncated at {max_rows} strings")
                     break
+    if not seen:
+        print("no matching strings")
+
+
+def load_function_index(module):
+    rows = read_tsv(WORKSPACE / f"{module}.functions.tsv", 10**7)
+    rows.sort(key=lambda row: int(row["address"], 16))
+    addresses = [int(row["address"], 16) for row in rows]
+    return rows, addresses
+
+
+def function_at(rows, addresses, address):
+    # Ignore data references such as string tables and assert descriptors.
+    if not addresses or address < addresses[0]:
+        return None
+    index = bisect.bisect_right(addresses, address) - 1
+    row = rows[index]
+    start = addresses[index]
+    size = int(row.get("body_bytes") or 0)
+    if address < start + max(size, 16):
+        return row
+    if index == len(rows) - 1 or address > start + size + 64:
+        return None
+    return None
+
+
+def xrefs_report(module, pattern, max_strings):
+    rows, addresses = load_function_index(module)
+    regex = re.compile(pattern, re.I)
+    path = WORKSPACE / f"{module}.strings.tsv"
+    seen = 0
+    with path.open(errors="replace") as stream:
+        stream.readline()
+        for line in stream:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3 or not regex.search(parts[1]):
+                continue
+            funcs = []
+            for ref in filter(None, parts[2].split(",")):
+                try:
+                    address = int(ref, 16)
+                except ValueError:
+                    continue
+                row = function_at(rows, addresses, address)
+                if row and row["address"] not in funcs:
+                    funcs.append(row["address"])
+            print(f"{parts[0]} {parts[1][:150]} -> " +
+                  (", ".join(funcs[:6]) if funcs else "no function") +
+                  (f" (+{len(funcs) - 6})" if len(funcs) > 6 else ""))
+            seen += 1
+            if seen >= max_strings:
+                print(f"... truncated at {max_strings} strings")
+                break
     if not seen:
         print("no matching strings")
 
@@ -183,6 +237,8 @@ def main():
                        help="print one function by address or matching name")
     group.add_argument("--search", metavar="REGEX", help="search pseudocode C bounded")
     group.add_argument("--strings", metavar="REGEX", help="search strings.tsv")
+    group.add_argument("--xrefs", metavar="REGEX",
+                       help="search strings and map code references to functions")
     group.add_argument("--nids", metavar="REGEX", help="search nids.tsv (empty = all)")
     parser.add_argument("--lines", type=int, default=160, help="max output lines")
     parser.add_argument("--rows", type=int, default=80, help="max table rows")
@@ -200,6 +256,8 @@ def main():
         search_code(module, args.search, args.lines, args.context)
     elif args.strings:
         strings_report(module, args.strings, args.rows)
+    elif args.xrefs:
+        xrefs_report(module, args.xrefs, args.rows)
     elif args.nids is not None:
         path = WORKSPACE / f"{module}.nids.tsv"
         regex = re.compile(args.nids, re.I) if args.nids else None
