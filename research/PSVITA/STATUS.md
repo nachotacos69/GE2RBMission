@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (during first continuation session after interruption)
+Updated: 2026-12-20 (build 00.07 continuation session)
 
 ## Resume here
 
@@ -252,3 +252,49 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   ext/KST sanitization, cross-field fpth/stbl adaptation, add/replace/delete
   classes, quest remap, BGM, stock/custom LSD in Result/Base/article/lsd_str),
   `tests/test_ge2rb_formats.py`, `make vita` (VPK 00.06).
+
+
+## 2026-12-20 editor build 00.07 — large-file I/O, full tables, rewards/icons, field swap, loop detection
+
+- Fixed Vita 32-bit `off_t` failures: `rb_game.c` now opens `package.rdp` /
+  `patch.rdp` with `sceIoOpen` and reads resource ranges with 64-bit
+  `sceIoLseek` (`read_file_range`), with host 64-bit stdio fallback. This fixes
+  `Cannot parse article_nodbg.kst` in Link Support Devices and
+  `Cannot read default_dlc.res from god_menu.res` during build (both offsets
+  are above 2 GiB).
+- Generic enemy/encounter table editor: `Cross` on a class opens all present
+  class tables (`en_base`, `en_atk`, `en_def`, `en_trig_group`, `en_mat`,
+  etc.) with column/array/string editing; replaced/added donor classes open
+  the donor-scoped editor. Scoped `RbOverride` records store
+  `donor_mission`/`donor_class`/`locale` so donor and per-language display-name
+  overrides compile correctly. `en_base_append_material_id` /
+  `en_base_append_material_weight` are editable.
+- Mission rewards editor (`mission.kst` +0x1c IDs, +0x5c weights, +0x7c
+  quantities, +0x9c extra, +0xe8 count) using `article_nodbg.kst` names;
+  mission enemy icon array editor (`+0x11c`); clones always rebuild KST rows
+  from their declared donor so old clone icons/rewards cannot carry over.
+- Field changes now swap field assets from a stock module of the target field
+  (`col.ml`, `NPC.fpth`, `geometry_volume.gmvl`, `Field_*.ixo`, `npc_hub.tr2`,
+  `dig.tr2`), update `FieldID_tbl`, and adapt embedded model routes/patrols;
+  changing the field marks the module dirty for stock missions.
+- Project format 05 stores the new reward/icon arrays; format 02/03/04
+  migration has explicit legacy structs (`RbEdit02/03/04`, format04 size
+  17884 static-checked), `.prev` backups and recovery from `.prev`/`.first`
+  with truncated-record recovery.
+- BGM loop detection: build script parses RIFF `smpl` loop points into
+  `resources.vdb` format 02 (`GE2RBA02`, 232-byte records; 183/307 looped).
+  `audio.c` calls `sceAtracSetLoopNum(INFINITE)` only for looped tracks and
+  the BGM list/picker show `[LOOP]`.
+- Build robustness: `rb_kst_build` drops stale custom clone rows (type 2 /
+  variant 4 / category 7 in 30000..max_id) before rebuilding; clone edits
+  overwrite stale clones from their donor row; `mission_dlc_ext.tr2` drops
+  stale clone rows; trailing `_Custom` module-table entries are trimmed.
+- Loading progress: bottom-right loading bar callback wired for game chain
+  open, enemy database load (0..12), Link Support Devices and article KST;
+  build version bumped to 00.07.
+- Verified: `python3 -B tests/test_ge2rb_formats.py`, host build +
+  `tests/host_validate.py` (adds reward/icon/donor-override/en_atk checks),
+  rebuild from previous output as base, user project format 04 -> build
+  (clone field 13->54 asset swap), `make vita` (VPK 00.07).
+- Next: on-device/Vita3K smoke test of 00.07 (loading bar, Link Support
+  Device, reward/icon editors, build of the saved user project), then commit.

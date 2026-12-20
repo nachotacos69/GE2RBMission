@@ -182,6 +182,40 @@ def build_controls(game, output):
     print(f'controls.vbtn: 6 buttons -> {output}')
 
 
+def audio_loop_info(root, relative):
+    """Return (loop_start_sample, loop_end_sample) from the embedded RIFF smpl chunk."""
+    try:
+        path = root / relative
+        data = path.read_bytes()
+    except Exception:
+        return (0, 0)
+    at = 0
+    while True:
+        i = data.find(b'RIFF', at)
+        if i < 0:
+            return (0, 0)
+        if i + 12 <= len(data) and data[i + 8:i + 12] == b'WAVE':
+            total = struct.unpack_from('<I', data, i + 4)[0] + 8
+            if total >= 64 and i + total <= len(data):
+                p = i + 12
+                while p + 8 <= i + total:
+                    cid = data[p:p + 4]
+                    sz = struct.unpack_from('<I', data, p + 4)[0]
+                    if p + 8 + sz > i + total:
+                        break
+                    if cid == b'smpl' and sz >= 36 + 24:
+                        _m, _p, _sp, _mu, _pf, _sf, _so, loops, _sd = struct.unpack_from('<9I', data, p + 8)
+                        if loops:
+                            _cue, _type, start, end, _frac, _play = struct.unpack_from('<6I', data, p + 8 + 36)
+                            if end > start:
+                                return (start, end)
+                    if cid == b'data':
+                        break
+                    p += 8 + sz + (sz & 1)
+        at = i + 4
+    return (0, 0)
+
+
 def build_audio(game, output):
     sysres = game.system
     raw = sysres.read_entry(sysres.find(0, 5, 'GameBgm_tbl'))
@@ -206,10 +240,12 @@ def build_audio(game, output):
         else:
             label = filename
         name = entry.label[:63]
-        entries.append((name, label[:63], path))
+        loop_start, loop_end = audio_loop_info(game.root, path)
+        entries.append((name, label[:63], path, loop_start, loop_end))
     bgm = bytearray()
-    for name, label, path in entries:
+    for name, label, path, loop_start, loop_end in entries:
         bgm += name.encode().ljust(64, b'\0') + label.encode().ljust(64, b'\0') + path.encode().ljust(96, b'\0')
+        bgm += struct.pack('<II', loop_start, loop_end)
     raw = game.db.read_entry(game.db.find(0, 2, 'data-GameData-g999_Base-db-mission-Tr2-mission_bgm.tr2'))
     table = Tr2(raw)
     sets = bytearray()
@@ -226,11 +262,11 @@ def build_audio(game, output):
         sets += struct.pack('<Ih2x5h2x', ident, progress, *tracks)
         sets += name.encode().ljust(96, b'\0')
     payload = bytes(bgm + sets)
-    header = struct.pack('<8s6I', b'GE2RBA01', 1, len(entries), len(table.ids), 0, 0, fnv(payload))
+    header = struct.pack('<8s6I', b'GE2RBA02', 2, len(entries), len(table.ids), 0, 0, fnv(payload))
     content = header + payload
     if not output.exists() or output.read_bytes() != content:
         output.write_bytes(content)
-    print(f'resources.vdb: {len(entries)} BGM nus3bank entries, {len(table.ids)} song sets -> {output}')
+    print(f'resources.vdb: {len(entries)} BGM entries ({sum(1 for e in entries if e[3])} looped), {len(table.ids)} song sets -> {output}')
 
 
 def build_pgf(game, output):

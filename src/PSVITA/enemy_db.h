@@ -13,6 +13,8 @@ typedef struct {
     char model[48];
 } RbEnemyRecord;
 
+typedef void (*EnemyDbProgressFn)(void *user, const char *phase, unsigned current, unsigned total);
+void enemy_db_set_progress(EnemyDbProgressFn fn, void *user);
 bool enemy_db_load(void);
 unsigned enemy_db_count(void);
 const RbEnemyRecord *enemy_db_at(unsigned index);

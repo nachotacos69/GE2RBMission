@@ -122,8 +122,10 @@ bool audio_begin(const RbBgm *bgm, char *message, unsigned capacity)
     if (info.channel == 1 || info.channel == 2) play.channels = info.channel;
     if (info.samplingRate >= 8000 && info.samplingRate <= 96000) play.rate = info.samplingRate;
     if (info.endSample > 0) play.total = (unsigned)info.endSample;
-    rc = sceAtracSetLoopNum(play.handle, 0);
-    if (rc < 0) log_warn("sceAtracSetLoopNum failed: 0x%08x", (unsigned)rc);
+    if (bgm->loop_end > bgm->loop_start && bgm->loop_end) {
+        rc = sceAtracSetLoopNum(play.handle, SCE_ATRAC_INFINITE_LOOP_NUM);
+        if (rc < 0) log_warn("sceAtracSetLoopNum failed: 0x%08x", (unsigned)rc);
+    }
     rc = sceAtracSetOutputSamples(play.handle, play.chunk);
     if (rc < 0) log_warn("sceAtracSetOutputSamples failed: 0x%08x", (unsigned)rc);
     play.port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, play.chunk, play.rate,
@@ -133,8 +135,9 @@ bool audio_begin(const RbBgm *bgm, char *message, unsigned capacity)
         play.port = -1; audio_end(); put_message(message, capacity, "Audio output could not be opened."); return false;
     }
     play.active = true; play.consumed = 0;
-    log_write("Audio preview: id=%s path=%s riff=%u bytes channels=%u rate=%u samples=%u",
-              bgm->label, bgm->path, (unsigned)riff_total, play.channels, play.rate, play.total);
+    log_write("Audio preview: id=%s path=%s riff=%u bytes channels=%u rate=%u samples=%u loop=%s",
+              bgm->label, bgm->path, (unsigned)riff_total, play.channels, play.rate, play.total,
+              (bgm->loop_end > bgm->loop_start && bgm->loop_end) ? "yes" : "no");
     return true;
 }
 int audio_active(void) { return play.active ? 1 : 0; }

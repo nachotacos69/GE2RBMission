@@ -13,8 +13,8 @@
 #define RB_MAX_ENEMIES 12
 #define RB_MAX_EDITS 64
 #define RB_MAX_ICONS 64
-#define RB_MAX_OVERRIDES 64
-#define RB_OVERRIDE_BYTES 40
+#define RB_MAX_OVERRIDES 192
+#define RB_OVERRIDE_BYTES 128
 #define RB_TABLE_COUNT 13
 #define RB_MAX_CLASS_OPS 12
 
@@ -28,7 +28,11 @@ extern const char *const rb_table_names[RB_TABLE_COUNT];
 
 typedef struct {
     uint32_t row;            /* TR2 record ID */
+    uint16_t donor_mission;  /* 0 = target module row; nonzero = donor class override */
+    uint16_t donor_class;
     uint8_t table, column, offset, size;
+    uint8_t locale;          /* 0xFF all locales, or 0..2 */
+    uint8_t reserved[3];
     uint8_t value[RB_OVERRIDE_BYTES];
 } RbOverride;
 
@@ -87,6 +91,16 @@ typedef struct {
     uint8_t lsd_pad;
     uint16_t lsd_device[2];  /* stock article IDs when lsd_custom[slot] == 0 */
     RbLsdDevice lsd[2];
+    uint8_t reward_dirty;    /* apply mission reward arrays below */
+    uint8_t reward_pad[3];
+    uint16_t reward_id[32];
+    uint8_t reward_weight[32];
+    uint8_t reward_qty[32];
+    uint8_t reward_extra[32];
+    uint8_t icon_dirty;      /* apply mission expected-enemy icon list below */
+    uint8_t icon_count;
+    uint8_t icon_pad[2];
+    uint16_t icons[RB_MAX_ICONS];
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)
@@ -187,10 +201,17 @@ bool rb_tr2_build_custom(const RbTr2 *orig, uint32_t row_count, const uint32_t *
 int rb_table_index(const char *name);
 bool rb_override_set(RbEdit *edit, int table, uint32_t row, int column,
                      unsigned offset, const void *value, unsigned size);
+bool rb_override_set_scoped(RbEdit *edit, int table, uint32_t row, int column,
+                            unsigned offset, uint16_t donor_mission, uint16_t donor_class,
+                            int locale, const void *value, unsigned size);
 bool rb_override_remove(RbEdit *edit, int table, uint32_t row, int column, unsigned offset);
+bool rb_override_remove_scoped(RbEdit *edit, int table, uint32_t row, int column,
+                               unsigned offset, uint16_t donor_mission, uint16_t donor_class,
+                               int locale);
 const RbOverride *rb_override_find(const RbEdit *edit, int table, uint32_t row, int column, unsigned offset);
 bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
                             const RbOverride *overrides, unsigned override_count,
+                            int locale, uint16_t donor_mission, uint16_t donor_class,
                             char *error, size_t error_cap);
 
 #endif

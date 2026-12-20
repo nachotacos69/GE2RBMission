@@ -18,7 +18,7 @@ bool storage_write(const char *path, const void *data, size_t size)
     char temp[256], backup[256];
     if (snprintf(temp, sizeof(temp), "%s.tmp", path) >= (int)sizeof(temp) ||
         snprintf(backup, sizeof(backup), "%s.first", path) >= (int)sizeof(backup)) return false;
-    log_debug("Stage %s bytes=%zu", path, size);
+    log_debug("Stage %s bytes=%u", path, (unsigned)size);
     FILE *file = fopen(temp, "wb");
     if (!file) { log_error("Open %s errno=%d", temp, errno); return false; }
     bool ok = finish(file, fwrite(data, 1, size, file) == size);
@@ -46,6 +46,6 @@ bool storage_write(const char *path, const void *data, size_t size)
     }
     if (ok && rename(temp, path)) ok = false;
     if (!ok) { log_error("Save failed: %s errno=%d; prior file retained", path, errno); remove(temp); }
-    else log_write("Saved and verified %s bytes=%zu", path, size);
+    else log_write("Saved and verified %s bytes=%u", path, (unsigned)size);
     return ok;
 }

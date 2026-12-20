@@ -6,6 +6,7 @@
 
 typedef struct {
     FILE *package, *patch;
+    int package_fd, patch_fd;
     uint8_t *sys_buf, *menu_buf, *game_buf, *base_buf, *db_buf;
     size_t sys_size, menu_size, game_size, base_size, db_size;
     RbRes sys_res, menu_res, game_res, base_res, db_res;
@@ -88,6 +89,26 @@ bool rb_game_lsd_devices(RbGame *game, RbLsdChoice **out, unsigned *count,
 void rb_game_lsd_devices_free(RbLsdChoice *list);
 bool rb_game_mission_lsd(RbGame *game, uint16_t mission_id, uint16_t out[2],
                          char *error, size_t error_cap);
+
+typedef void (*RbLoadProgressFn)(void *user, const char *phase, unsigned current, unsigned total);
+void rb_game_set_load_progress(RbLoadProgressFn fn, void *user);
+
+typedef struct {
+    uint16_t id;
+    uint8_t type;
+    char name[80];
+} RbArticle;
+
+bool rb_game_articles(RbGame *game, RbArticle **out, unsigned *count,
+                      char *error, size_t error_cap);
+void rb_game_articles_free(RbArticle *list);
+bool rb_game_mission_rewards(RbGame *game, uint16_t mission_id, uint16_t ids[32],
+                             uint8_t weights[32], uint8_t quantities[32], uint8_t extra[32],
+                             char *error, size_t error_cap);
+bool rb_game_mission_icons(RbGame *game, uint16_t mission_id, uint16_t *count,
+                           uint16_t icons[RB_MAX_ICONS], char *error, size_t error_cap);
+void rb_game_encounter_apply_scope(RbEncounter *enc, const RbEdit *edit,
+                                   uint16_t donor_mission, uint16_t donor_class);
 
 bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
                             char *error, size_t error_cap);

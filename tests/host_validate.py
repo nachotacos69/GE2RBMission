@@ -119,6 +119,8 @@ def main(root):
         assert names == ['BoxFish_1', 'OgreTail_Thunder_1', 'OgreTail_Thunder_2',
                          'CocoonMaiden_Ice_1', 'ZakoWalker_1', 'ZakoCannon_1',
                          'ZakoCannon_2', 'Devil_1', 'OgreTail_1'], names
+        # Scoped donor-class override (562 class 2 HP) applied when imported.
+        assert struct.unpack('<4I', eb.cell_by_id('en_base_hp', 9))[0] == 444555
         qf = read_table(edited, 0, 'quest_flow.tr2')
         assert qf.ids == (1, 2, 3, 4)
         assert [qf.cell_by_id('quest_flow_enemy_entry_class_id', i)[0] for i in qf.ids] == [9, 8, 3, 3]
@@ -152,6 +154,20 @@ def main(root):
 
         # Link Support Devices: stock slot edit on 562, custom device on clone.
         assert struct.unpack_from('<HH', tables[0].rows[562], 0xec) == (7771, 0)
+        # Mission reward arrays (+0x1c IDs, +0x5c weights, +0x7c qty, +0x9c extra)
+        # and recalculated count (+0xe8); clone icon editorial override.
+        row562 = tables[0].rows[562]
+        assert struct.unpack_from('<HH', row562, 0x1c) == (1993, 65501)
+        assert struct.unpack_from('<BB', row562, 0x5c) == (55, 45)
+        assert struct.unpack_from('<BB', row562, 0x7c) == (7, 1)
+        assert struct.unpack_from('<BB', row562, 0x9c) == (3, 2)
+        assert row562[0xe8] == 2
+        icon_ptr = struct.unpack_from('<I', clone_row, 0x11c)[0]
+        icon_count = struct.unpack_from('<H', tables[0].data, icon_ptr)[0]
+        assert icon_count == 3
+        assert struct.unpack_from('<3H', tables[0].data, icon_ptr + 2) == (101, 202, 0x0304)
+        atk562 = read_table(g.mission_module(562), 0, 'en_atk.tr2')
+        assert atk562.cell_by_id('en_atk_slash', 6362)[0] == 9
         custom_article = struct.unpack_from('<H', clone_row, 0xec)[0]
         assert custom_article > 0 and struct.unpack_from('<H', clone_row, 0xee)[0] == 0
         assert struct.unpack_from('<HH', result_tables[0].rows[30562], 0xec) == (custom_article, 0)

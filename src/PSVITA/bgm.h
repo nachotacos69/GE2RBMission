@@ -7,6 +7,7 @@ typedef struct {
     char name[64];
     char label[64];
     char path[96];
+    uint32_t loop_start, loop_end;
 } RbBgm;
 
 typedef struct {

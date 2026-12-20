@@ -231,3 +231,25 @@ patch chain, blz4 exact roundtrip/MD5, 955-row 312-byte KST localization, and
   `data-GameData-game-db-lsd-Tr2-lsd_str.tr2` descriptions keyed by device
   article ID. Result/Base entries inside patched envelopes can use inline
   selectors that resolve through the Pres master link.
+
+
+## Reward/icon KST fields, field assets and large-file offsets (build 00.07)
+
+- `mission.kst` row `+0x1c..+0x5b` = 32 u16 reward article IDs,
+  `+0x5c..+0x7b` = 32 u8 weights, `+0x7c..+0x9b` = 32 u8 quantities,
+  `+0x9c..+0xbb` = 32 u8 extra bytes, and `+0xe8` = count of non-zero reward
+  IDs (matching the observed stock rows). `+0x11c` is a u16-counted array of
+  u16 enemy icon IDs; the editor exposes both fields.
+- Field-specific module group-2 entries for a field change: `col.ml`,
+  `NPC.fpth`, `geometry_volume.gmvl`, `Field_*.ixo`, `npc_hub.tr2`,
+  `dig.tr2`; copying them from a stock module of the target field and
+  updating group-5 `FieldID_tbl` plus adapting `MS_*.res` route/patrol
+  tables produces a valid module for the new field.
+- PCSE00789 `package.rdp` is 2.6 GiB and several resource offsets
+  (`article_nodbg.kst`, `default_dlc.res`) exceed signed 32-bit `off_t`.
+  Vita newlib stdio seeks truncate; runtime reads must use `sceIoOpen` +
+  `sceIoLseek` (64-bit `SceOff`). Host builds use 64-bit `off_t`.
+- nus3bank ATRAC loop points are exposed in the RIFF `smpl` chunk
+  (24-byte loop record: cue/type/start/end/fraction/play count). Tracks with
+  `end > start` are looped; `resources.vdb` format 02 appends
+  `loop_start`/`loop_end` (u32 each) to each 224-byte BGM record.

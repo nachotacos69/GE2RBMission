@@ -10,6 +10,13 @@
 static RbEnemyRecord *records;
 static unsigned record_count;
 static bool loaded, valid;
+static EnemyDbProgressFn progress_fn;
+static void *progress_user;
+void enemy_db_set_progress(EnemyDbProgressFn fn, void *user) { progress_fn = fn; progress_user = user; }
+static void report(const char *phase, unsigned cur, unsigned total)
+{
+    if (progress_fn) progress_fn(progress_user, phase, cur, total);
+}
 static uint32_t u32(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24; }
 static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
 static int enemy_record_cmp(const void *a, const void *b)
@@ -33,6 +40,7 @@ bool enemy_db_load(void)
 {
     if (loaded) return valid;
     loaded = true;
+    report("Loading enemy database...", 0, 2);
     FILE *f = fopen(DATA_DIR "/enemies.vdb", "rb");
     if (!f) { log_error("Missing " DATA_DIR "/enemies.vdb"); return false; }
     if (fseek(f, 0, SEEK_END)) { fclose(f); return false; }
@@ -48,6 +56,8 @@ bool enemy_db_load(void)
     records = calloc(count, sizeof(*records));
     if (!records) { free(raw); return false; }
     for (uint32_t i = 0; i < count; ++i) {
+        if ((i & 255) == 0)
+            report("Loading enemy database...", (unsigned)(1u + (uint64_t)i * 10u / (count ? count : 1)), 12);
         const uint8_t *r = raw + 24 + (size_t)i * rec;
         RbEnemyRecord *e = records + i;
         e->donor = u16(r); e->class_id = u16(r + 2);
@@ -63,6 +73,7 @@ bool enemy_db_load(void)
     free(raw);
     qsort(records, count, sizeof(*records), enemy_record_cmp);
     record_count = count; valid = true;
+    report("Loading enemy database...", 12, 12);
     log_write("Enemy database loaded: %u classes", record_count);
     return true;
 }

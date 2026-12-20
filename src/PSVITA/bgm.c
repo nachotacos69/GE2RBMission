@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BGM_RECORD 224
+#define BGM_RECORD 232
 #define SET_RECORD 116
 static RbBgm *entries;
 static RbBgmSet *sets;
@@ -34,7 +34,7 @@ bool bgm_load(void)
     uint8_t *raw = malloc((size_t)sz);
     if (!raw || fread(raw, 1, (size_t)sz, f) != (size_t)sz) { free(raw); fclose(f); return false; }
     fclose(f);
-    if (memcmp(raw, "GE2RBA01", 8) || u32(raw + 8) != 1) { free(raw); return false; }
+    if (memcmp(raw, "GE2RBA02", 8) || u32(raw + 8) != 2) { free(raw); return false; }
     uint32_t bc = u32(raw + 12), sc = u32(raw + 16), fc = u32(raw + 20), mc = u32(raw + 24);
     if (fc || mc || !bc || bc > 2048 || sc > 1024) { free(raw); return false; }
     size_t expected = 32ull + (size_t)bc * BGM_RECORD + (size_t)sc * SET_RECORD;
@@ -47,6 +47,8 @@ bool bgm_load(void)
         memcpy(entries[i].name, p, 64); entries[i].name[63] = 0;
         memcpy(entries[i].label, p + 64, 64); entries[i].label[63] = 0;
         memcpy(entries[i].path, p + 128, 96); entries[i].path[95] = 0;
+        entries[i].loop_start = u32(p + 224);
+        entries[i].loop_end = u32(p + 228);
         if (!entries[i].name[0] || !entries[i].path[0] || !memchr(p, 0, 64) || !memchr(p + 64, 0, 64) || !memchr(p + 128, 0, 96)) {
             free(raw); free(entries); free(sets); entries = NULL; sets = NULL; return false;
         }

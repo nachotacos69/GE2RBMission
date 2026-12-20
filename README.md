@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.06` is a standalone PS Vita homebrew editor for the North American
+Build `00.07` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.06.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.07.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -33,7 +33,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.06)
+### Mission Order browser (v00.07)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -81,6 +81,27 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   payloads are rewritten to the destination field's assets (cached from the
   modules belonging to that field). The target module keeps its own field
   assets.
+- **Full enemy table editing**: **Cross** on an original class opens the
+  class-scoped table browser (`en_base`, `en_atk`, `en_def`, `en_trig_group`,
+  `en_mat` and every other present class TR2 table); columns, arrays and
+  localized display names are editable field-by-field. **Cross** on a
+  replaced or added donor class opens the same editor against the donor
+  mission/class with donor-scoped overrides, so the imported class can be
+  tuned before build. **Start** on the enemy screen opens all encounter
+  tables for the module. Missing material/weight columns such as
+  `en_base_append_material_id` / `en_base_append_material_weight` are exposed.
+- **Mission field change**: changing the field ID from the mission editor now
+  swaps field-specific assets (`col.ml`, `NPC.fpth`, `geometry_volume.gmvl`,
+  `Field_*.ixo`, `npc_hub.tr2`, `dig.tr2`) from a stock module of the target
+  field, updates `FieldID_tbl`, and adapts embedded enemy model route/patrol
+  payloads to the new field instead of rejecting the build.
+- **Rewards and enemy icons**: the mission editor exposes the 32 reward slots
+  in `mission.kst` (`+0x1c` article IDs, `+0x5c` weights, `+0x7c` quantities,
+  `+0x9c` extra bytes, with the count byte at `+0xe8` recalculated on build)
+  with article names from `article_nodbg.kst` and manual/sentinel IDs. The
+  expected enemy icon array at `+0x11c` is also editable (add/remove/edit low
+  and high bytes). Clones always rebuild from their declared donor row so
+  old clone icons/rewards never leak into a new clone.
 - **Link Support Devices**: two mission slots (`mission.kst` row `+0xec` and
   `+0xee`) can be set to none, any stock device article from
   `article_nodbg.kst`, or a custom device. A custom device edits seven attack
@@ -102,11 +123,19 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
 - **BGM**: five `FieldBgm_tbl` track slots are shown per mission; Left/Right
   steps the track ID, **Cross** opens the 307-track `GameBgm_tbl` picker,
   **Triangle** previews via `sceAtrac`, and the chosen IDs are written back
-  into the mission module group-5 `FieldBgm_tbl` on build.
+  into the mission module group-5 `FieldBgm_tbl` on build. Looped tracks are
+  detected from each nus3bank RIFF `smpl` loop chunk (stored in
+  `resources.vdb` format 02), marked `[LOOP]` in both BGM screens, and only
+  looped tracks call `sceAtracSetLoopNum(..., INFINITE)`, avoiding the
+  previous `0x80630017` errors for non-looping tracks.
 - Mission editor **Start** saves the draft to
-  `ux0:data/GE2RBMission/project.bin` format 04 (older format 02/03 projects
-  are migrated automatically on load). Format 04 adds expanded class ops
+  `ux0:data/GE2RBMission/project.bin` format 05 (older format 02/03/04
+  projects migrate automatically on load). Format 05 adds per-draft reward
+  arrays and enemy icon arrays alongside format 04's expanded class ops
   (12 slots) and per-mission Link Support Device slots/custom device data.
+  Saves keep `project.bin.prev` and storage keeps `project.bin.first`; the
+  loader recovers complete drafts from truncated or older-format files
+  instead of discarding the project.
 
 ### Build and repack
 
@@ -115,6 +144,14 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   action. Cancellation or failure removes staged files and preserves the
   previous rePatch output; publication happens only after verification, then
   a result screen reports success/failure, draft count and elapsed time.
+  Long first-time loads (game resource chain, enemy database, article
+  database, Link Support Devices) draw a bottom-right loading bar so the
+  editor does not appear frozen.
+- Large resource reads (`package.rdp` is >2 GiB and offsets such as
+  `article_nodbg.kst` / `default_dlc.res` exceed 32-bit signed `off_t`) use
+  64-bit `sceIoLseek` file descriptors on Vita and 64-bit stdio on host,
+  fixing `Cannot parse article_nodbg.kst` in Link Support Devices and
+  `Cannot read default_dlc.res from god_menu.res` during build.
 - Rebuilds localized `mission.kst`, `en_base.tr2` (plus display names),
   class tables, roster/model/Smi imports, model route/patrol adaptation,
   `quest_flow.tr2` deletions/remaps, `FieldBgm_tbl`, `source_code_text.tr2`
@@ -122,7 +159,10 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   `lsd_str.tr2`, the Result module's copied `mission.kst`, and the parent
   chain (`default_db.res -> god_g999_Base.res -> god_game.res ->
   god_menu.res -> system_update.res`) into
-  `ux0:rePatch/PCSE00789/patch.rdp` and `system_update.res`.
+  `ux0:rePatch/PCSE00789/patch.rdp` and `system_update.res`. It also writes
+  mission reward/icon arrays, swaps field assets when a draft changes
+  `FieldID_tbl`, and discards stale clone rows/module-table entries left by a
+  previous build in the active input tree.
 - Custom clones use isolated donor-copied modules named
   `<clone ID>_<field>_CustomNN` (for example `30562_Park_Custom01.res`),
   linked through free `god_game.res` group-0 slots and appended
@@ -164,7 +204,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.06.vpk`, `data/*` (including `missionorder.self` and
+`GE2RBMission-00.07.vpk`, `data/*` (including `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

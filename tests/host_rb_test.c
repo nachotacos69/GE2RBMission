@@ -30,6 +30,18 @@ int main(void)
         printf("lsd stock device mismatch\n"); return 1;
     }
     rb_game_lsd_devices_free(lsd_choices);
+    RbArticle *articles = NULL; unsigned article_count = 0;
+    if (!rb_game_articles(&g, &articles, &article_count, err, sizeof(err)) || article_count < 100) {
+        printf("article list fail: %s\n", err); return 1;
+    }
+    rb_game_articles_free(articles);
+    uint16_t pre_rewards[32]; uint8_t pre_w[32], pre_q[32], pre_x[32]; uint16_t pre_icons = 0;
+    uint16_t pre_icon_list[RB_MAX_ICONS];
+    if (!rb_game_mission_rewards(&g, 562, pre_rewards, pre_w, pre_q, pre_x, err, sizeof(err)) ||
+        !rb_game_mission_icons(&g, 562, &pre_icons, pre_icon_list, err, sizeof(err)) ||
+        pre_icons != 2 || pre_icon_list[0] != 257 || pre_icon_list[1] != 258) {
+        printf("mission reward/icon lookup mismatch\n"); return 1;
+    }
     uint16_t lsd_initial[2] = {0, 0};
     if (!rb_game_mission_lsd(&g, 21279, lsd_initial, err, sizeof(err)) ||
         lsd_initial[0] != 10192 || lsd_initial[1] != 10190) {
@@ -57,6 +69,11 @@ int main(void)
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 13, 0, &num, 1);
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 14, 0, "FIX_Enemy_Entry_0008", 21);
     e->lsd_dirty = 1; e->lsd_device[0] = 7771; e->lsd_device[1] = 0;
+    e->reward_dirty = 1;
+    e->reward_id[0] = 1993; e->reward_weight[0] = 55; e->reward_qty[0] = 7; e->reward_extra[0] = 3;
+    e->reward_id[1] = 65501; e->reward_weight[1] = 45; e->reward_qty[1] = 1; e->reward_extra[1] = 2;
+    uint8_t atk = 9;
+    rb_override_set(e, RB_TAB_EN_ATK, 6362, 0, 0, &atk, 1);
 
     RbEdit *c = &edits[1];
     c->id = 30562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
@@ -77,6 +94,8 @@ int main(void)
     c->lsd[0].effect_count = 2;
     c->lsd[0].effects[0] = (RbLsdEffect){0, 120, 13, 150, 2, -1, 0, 0, 100, 0};
     c->lsd[0].effects[1] = (RbLsdEffect){300, 60, 12, 170, 2, -1, 4, 0, 75, 0};
+    c->icon_dirty = 1; c->icon_count = 3;
+    c->icons[0] = 101; c->icons[1] = 202; c->icons[2] = 0x0304;
     rb_game_enemies_free(&en);
 
     /* Cross-module class replacement/deletion, explicit spawn deletion and BGM replacement. */
@@ -91,6 +110,8 @@ int main(void)
     f->deleted_quests[6] = 1;
     uint8_t add_class = 9;
     rb_override_set(f, RB_TAB_QUEST_FLOW, 1, 12, 0, &add_class, 1);
+    uint8_t donor_hp[4] = {0x8b,0xc8,0x06,0x00}; /* 444555 */
+    rb_override_set_scoped(f, RB_TAB_EN_BASE, 2, 4, 0, 562, 2, -1, donor_hp, 4);
     f->bgm_dirty = 1;
     for (int i = 0; i < 5; ++i) f->bgm[i] = (uint16_t)(10 + i);
 

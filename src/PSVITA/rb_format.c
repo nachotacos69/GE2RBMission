@@ -551,6 +551,16 @@ static const RbEdit *find_edit(const RbEdit *edits, unsigned count, uint16_t id)
 static const uint16_t var_offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134};
 static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
 
+/* Editor-built custom missions use type 2 / variant 4 / category 7 and live
+ * in the 30000..max_id clone range.  Stock rows that share that range have
+ * categories 1..5, so this signature lets a rebuild discard stale custom
+ * rows left in an active input tree from an earlier build. */
+static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
+{
+    const uint8_t *row = NULL;
+    if (id < 30000 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
+    return row[4] == 2 && row[5] == 4 && rd16(row + 0xf0) == 7;
+}
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
                   const uint16_t *clone_module_refs, const uint16_t *lsd_device_overrides,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
@@ -559,7 +569,10 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     memset(out, 0, sizeof(uint8_t *) * RB_LOCALES);
     memset(out_size, 0, sizeof(size_t) * RB_LOCALES);
     if (orig[0].stride != 312) { snprintf(error, error_cap, "Unexpected mission KST stride"); return false; }
-    uint16_t ids[1024]; int n = collect_ids(&orig[0], ids, 1024);
+    uint16_t raw_ids[1024], ids[1024];
+    int raw_n = collect_ids(&orig[0], raw_ids, 1024), n = 0;
+    for (int i = 0; i < raw_n; ++i)
+        if (!kst_row_is_custom_clone(&orig[0], raw_ids[i])) ids[n++] = raw_ids[i];
     uint32_t old_max = orig[0].max_id, old_pages = orig[0].pages;
     int new_n = n;
     for (unsigned i = 0; i < edit_count; ++i) {
@@ -611,9 +624,15 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
             int edit_index = ed ? (int)(ed - edits) : -1;
             const uint8_t *src_row = NULL;
             uint16_t source_id = id;
-            if (ed && ed->is_clone && !rb_kst_row(src, id, &src_row, NULL)) {
+            if (ed && ed->is_clone) {
+                /* Always rebuild a clone from its declared donor row.  If the
+                 * active input already contains an older clone with this ID
+                 * (for example from a previous rePatch build or a deleted
+                 * draft that was recreated from another mission), copying the
+                 * existing clone row would carry over its icons, rewards and
+                 * donor metadata. */
                 source_id = ed->donor;
-                if (!rb_kst_row(src, source_id, &src_row, NULL)) {
+                if (!ed->donor || !rb_kst_row(src, source_id, &src_row, NULL)) {
                     snprintf(error, error_cap, "Missing clone donor %u", ed->donor);
                     free(b.data); goto fail;
                 }
@@ -667,9 +686,27 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 if (d0 != 0xFFFFu) wr16(row + 0xec, d0);
                 if (d1 != 0xFFFFu) wr16(row + 0xee, d1);
             }
+            if (ed && ed->reward_dirty) {
+                unsigned rc = 0;
+                for (int ri = 0; ri < 32; ++ri) {
+                    wr16(row + 0x1c + ri * 2, ed->reward_id[ri]);
+                    row[0x5c + ri] = ed->reward_weight[ri];
+                    row[0x7c + ri] = ed->reward_qty[ri];
+                    row[0x9c + ri] = ed->reward_extra[ri];
+                    if (ed->reward_id[ri]) ++rc;
+                }
+                row[0xe8] = (uint8_t)rc;
+            }
             for (int vi = 0; vi < 7; ++vi) {
                 uint32_t ptr;
-                if (ed && vi >= 2) {
+                if (ed && vi == 0 && ed->icon_dirty) {
+                    unsigned ic = ed->icon_count > RB_MAX_ICONS ? RB_MAX_ICONS : ed->icon_count;
+                    uint32_t new_at = (uint32_t)pool_off;
+                    if (!buf_u16(&b, (uint16_t)ic)) { snprintf(error, error_cap, "Out of memory"); free(b.data); goto fail; }
+                    for (unsigned ii = 0; ii < ic; ++ii)
+                        if (!buf_u16(&b, ed->icons[ii])) { snprintf(error, error_cap, "Out of memory"); free(b.data); goto fail; }
+                    ptr = new_at;
+                } else if (ed && vi >= 2) {
                     int fi = vi - 2;
                     const char *text = ed->str[lang][fi];
                     size_t len = strnlen(text, RB_MAX_STR);
@@ -997,47 +1034,83 @@ int rb_tr2_row_index(const RbTr2 *tr2, uint32_t id)
     }
     return -1;
 }
+static bool override_same_scope(const RbOverride *v, int table, uint32_t row, int column,
+                                unsigned offset, uint16_t dm, uint16_t dc, int locale)
+{
+    return v->table == table && v->row == row && v->column == column && v->offset == offset &&
+           v->donor_mission == dm && v->donor_class == dc &&
+           v->locale == (locale < 0 || locale >= 0xFF ? 0xFF : (uint8_t)locale);
+}
 const RbOverride *rb_override_find(const RbEdit *e, int table, uint32_t row, int column, unsigned offset)
 {
     for (unsigned i = 0; i < e->override_count && i < RB_MAX_OVERRIDES; ++i) {
         const RbOverride *v = &e->overrides[i];
-        if (v->table == table && v->row == row && v->column == column && v->offset == offset) return v;
+        if (override_same_scope(v, table, row, column, offset, 0, 0, -1)) return v;
     }
     return NULL;
 }
-bool rb_override_set(RbEdit *e, int table, uint32_t row, int column, unsigned offset, const void *value, unsigned size)
+bool rb_override_set_scoped(RbEdit *e, int table, uint32_t row, int column, unsigned offset,
+                            uint16_t donor_mission, uint16_t donor_class, int locale,
+                            const void *value, unsigned size)
 {
     if (table < 0 || table >= RB_TABLE_COUNT || column < 0 || column > 255 || offset > 255 ||
         !size || size > RB_OVERRIDE_BYTES) return false;
+    uint8_t loc = (locale < 0 || locale >= 0xFF) ? 0xFF : (uint8_t)locale;
     RbOverride *slot = NULL;
-    for (unsigned i = 0; i < e->override_count; ++i) {
+    for (unsigned i = 0; i < e->override_count && i < RB_MAX_OVERRIDES; ++i) {
         RbOverride *v = &e->overrides[i];
-        if (v->table == table && v->row == row && v->column == column && v->offset == offset) { slot = v; break; }
+        if (override_same_scope(v, table, row, column, offset, donor_mission, donor_class, loc)) {
+            slot = v; break;
+        }
     }
     if (!slot) {
         if (e->override_count >= RB_MAX_OVERRIDES) return false;
         slot = &e->overrides[e->override_count++];
         memset(slot, 0, sizeof(*slot));
-        slot->table = (uint8_t)table; slot->row = row; slot->column = (uint8_t)column; slot->offset = (uint8_t)offset;
+        slot->table = (uint8_t)table; slot->row = row; slot->column = (uint8_t)column;
+        slot->offset = (uint8_t)offset; slot->donor_mission = donor_mission;
+        slot->donor_class = donor_class; slot->locale = loc;
+    } else {
+        slot->donor_mission = donor_mission; slot->donor_class = donor_class; slot->locale = loc;
     }
     slot->size = (uint8_t)size;
     memset(slot->value, 0, sizeof(slot->value));
     memcpy(slot->value, value, size);
     return true;
 }
-bool rb_override_remove(RbEdit *e, int table, uint32_t row, int column, unsigned offset)
+bool rb_override_set(RbEdit *e, int table, uint32_t row, int column, unsigned offset,
+                     const void *value, unsigned size)
 {
+    return rb_override_set_scoped(e, table, row, column, offset, 0, 0, -1, value, size);
+}
+bool rb_override_remove_scoped(RbEdit *e, int table, uint32_t row, int column, unsigned offset,
+                               uint16_t donor_mission, uint16_t donor_class, int locale)
+{
+    uint8_t loc = (locale < 0 || locale >= 0xFF) ? 0xFF : (uint8_t)locale;
     for (unsigned i = 0; i < e->override_count; ++i) {
         RbOverride *v = &e->overrides[i];
-        if (v->table == table && v->row == row && v->column == column && v->offset == offset) {
+        if (override_same_scope(v, table, row, column, offset, donor_mission, donor_class, loc)) {
             e->overrides[i] = e->overrides[--e->override_count];
             return true;
         }
     }
     return false;
 }
+bool rb_override_remove(RbEdit *e, int table, uint32_t row, int column, unsigned offset)
+{
+    return rb_override_remove_scoped(e, table, row, column, offset, 0, 0, -1);
+}
+static bool override_scope_match(const RbOverride *o, int table_kind, int locale,
+                                 uint16_t donor_mission, uint16_t donor_class)
+{
+    if (o->table != table_kind) return false;
+    if (o->donor_mission != donor_mission || o->donor_class != donor_class) return false;
+    if (o->locale != 0xFF && locale >= 0 && o->locale != (uint8_t)locale) return false;
+    return true;
+}
 bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
                             const RbOverride *overrides, unsigned override_count,
+                            int locale, uint16_t donor_mission, uint16_t donor_class,
                             char *error, size_t error_cap)
 {
     uint8_t *out = malloc(*size);
@@ -1045,10 +1118,10 @@ bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
     memcpy(out, *data, *size);
     RbTr2 cur;
     if (!rb_tr2_parse(out, *size, &cur)) { free(out); snprintf(error, error_cap, "TR2 parse failed"); return false; }
-    /* Numeric fixed-width byte overrides first. */
+    /* Numeric fixed-width byte overrides first (also covers array elements). */
     for (unsigned i = 0; i < override_count; ++i) {
         const RbOverride *o = overrides + i;
-        if (o->table != table_kind) continue;
+        if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
         if (o->column >= cur.fields) { free(out); snprintf(error, error_cap, "Override column out of range"); return false; }
         if (cur.col[o->column].width == 0) continue;
         int row = rb_tr2_row_index(&cur, o->row);
@@ -1064,7 +1137,7 @@ bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
         int target = -1;
         for (unsigned i = 0; i < override_count && target < 0; ++i) {
             const RbOverride *o = overrides + i;
-            if (o->table != table_kind) continue;
+            if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
             if (o->column >= cur.fields) continue;
             if (cur.col[o->column].width != 0) continue;
             if (o->offset != 0) continue;
@@ -1083,7 +1156,8 @@ bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
             const RbOverride *hit = NULL;
             for (unsigned i = 0; i < override_count; ++i) {
                 const RbOverride *o = overrides + i;
-                if (o->table == table_kind && o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
+                if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
+                if (o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
             }
             if (hit) {
                 if (!memchr(hit->value, 0, hit->size)) { ok = false; break; }
