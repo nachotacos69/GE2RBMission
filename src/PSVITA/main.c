@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.13"
+#define BUILD_VERSION "00.14"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -135,6 +135,7 @@ static void loading_overlay_cb(void *user, const char *phase, unsigned current, 
 }
 static RbEdit *find_edit(uint16_t id);
 static uint16_t catalog_max_mission_id(void);
+static const RcMission *catalog_free_twin(const RcCatalog *cat, const RcMission *m);
 static const char *rank_label(unsigned order, unsigned rank, char *buf, size_t cap)
 {
     const OrderDef *def = &order_defs[order];
@@ -170,6 +171,8 @@ static unsigned order_rank_count(unsigned order, unsigned rank)
         const RcMission *m = catalog.items + i;
         if (m->id >= 10000 && m->id < 20000) continue; /* hidden from Mission Order */
         if (catalog_is_stale_custom_clone(m)) continue;
+        const RcMission *twin = catalog_free_twin(&catalog, m);
+        if (twin && twin != m) continue; /* story duplicate of a free mission */
         if (m->type != def->type || m->category != rank) continue;
         ++count;
     }
@@ -203,6 +206,8 @@ static void rebuild_visible(void)
             const RcMission *m = catalog.items + i;
             if (m->id >= 10000 && m->id < 20000) continue;
             if (catalog_is_stale_custom_clone(m)) continue;
+            const RcMission *twin = catalog_free_twin(&catalog, m);
+            if (twin && twin != m) continue;
             if (m->type != def->type || m->category != rank) continue;
             visible_ids[visible_count++] = m->id;
         }
@@ -226,19 +231,51 @@ static bool is_clone_id(uint16_t id)
     RbEdit *e = find_edit(id);
     return e && e->is_clone;
 }
+static bool mission_id_is_free(uint16_t id)
+{
+    return id >= 20000 && id < 30000;
+}
+/* A story-mission row (base IDs < 10000 or 30000+ duplicates) often shares
+ * its exact module slot/title/category with a free-mission row in the
+ * 20000..29999 range (560/20560, 31298/21298, ...).  Clones must always use
+ * the free row as their reference; the story duplicates are hidden from the
+ * clone browser so selecting the free mission cannot silently clone the
+ * story version. */
+static const RcMission *catalog_free_twin(const RcCatalog *cat, const RcMission *m)
+{
+    if (!cat || !m) return NULL;
+    if (mission_id_is_free(m->id)) return m;
+    const RcMission *prefix_match = NULL;
+    for (unsigned i = 0; i < cat->count; ++i) {
+        const RcMission *c = &cat->items[i];
+        if (!mission_id_is_free(c->id)) continue;
+        if (c->module_prefix != m->module_prefix) continue;
+        if (c->type == m->type && c->variant == m->variant && c->rank == m->rank &&
+            c->field == m->field && c->category == m->category)
+            return c;
+        if (!prefix_match) prefix_match = c;
+    }
+    return prefix_match;
+}
+static const RcMission *catalog_free_source(const RcCatalog *cat, const RcMission *m)
+{
+    const RcMission *twin = catalog_free_twin(cat, m);
+    return twin ? twin : m;
+}
 static void init_edit_from_mission(RbEdit *e, const RcMission *m, bool clone, uint16_t new_id)
 {
     memset(e, 0, sizeof(*e));
+    const RcMission *src = clone ? catalog_free_source(&catalog, m) : m;
     e->id = clone ? new_id : m->id;
-    e->donor = clone ? m->id : 0;
+    e->donor = clone ? src->id : 0;
     e->is_clone = clone ? 1 : 0;
     e->kst_dirty = clone ? 1 : 0;
-    e->time = m->time; e->type = m->type; e->variant = m->variant;
-    e->rank = m->rank; e->field = m->field;
-    e->reserved[0] = m->category;
+    e->time = src->time; e->type = src->type; e->variant = src->variant;
+    e->rank = src->rank; e->field = src->field;
+    e->reserved[0] = src->category;
     for (int l = 0; l < RB_LOCALES; ++l)
         for (int k = 0; k < RB_STR_FIELDS; ++k)
-            snprintf(e->str[l][k], rb_string_caps[k], "%s", m->str[l][k]);
+            snprintf(e->str[l][k], rb_string_caps[k], "%s", src->str[l][k]);
 }
 static const char *edit_title(const RbEdit *e)
 {
@@ -650,6 +687,23 @@ static void load_project(void)
     if (!loaded) return;
     for (unsigned i = 0; i < edit_count; ++i) {
         edits[i].str[0][0][RB_MAX_STR - 1] = 0;
+        if (edits[i].is_clone) {
+            const RcMission *dm = rc_find(&catalog, edits[i].donor);
+            const RcMission *ft = catalog_free_twin(&catalog, dm);
+            if (ft && dm && ft != dm) {
+                unsigned cleaned = 0;
+                for (int l = 0; l < RB_LOCALES; ++l)
+                    for (int k = 0; k < RB_STR_FIELDS; ++k)
+                        if (!strcmp(edits[i].str[l][k], dm->str[l][k]) &&
+                            strcmp(edits[i].str[l][k], ft->str[l][k])) {
+                            snprintf(edits[i].str[l][k], rb_string_caps[k], "%s", ft->str[l][k]);
+                            ++cleaned;
+                        }
+                if (cleaned)
+                    log_write("Sanitized clone %u donor %u (%s) with free twin %u (%s): %u story string(s) replaced",
+                              edits[i].id, edits[i].donor, dm->str[0][0], ft->id, ft->str[0][0], cleaned);
+            }
+        }
         for (int l = 0; l < RB_LOCALES; ++l)
             for (int k = 0; k < RB_STR_FIELDS; ++k)
                 edits[i].str[l][k][rb_string_caps[k] - 1] = 0;
@@ -737,6 +791,14 @@ static void load_project(void)
     }
     if (migrated) save_project();
     log_write("Loaded %u saved mission drafts", edit_count);
+    for (unsigned i = 0; i < edit_count; ++i) {
+        const RbEdit *e = &edits[i];
+        log_write("Draft[%u]: id=%u %s donor=%u field=%u rank=%u time=%u title=\"%s\" dirty(kst=%u meta=%u enemy=%u)",
+                  i, (unsigned)e->id, e->is_clone ? "clone" : "stock",
+                  (unsigned)e->donor, (unsigned)e->field, (unsigned)e->rank,
+                  (unsigned)e->time, e->str[0][ED_TITLE],
+                  e->kst_dirty, e->meta_dirty, e->enemy_dirty);
+    }
 }
 static bool ensure_game(char *err, size_t errcap)
 {
@@ -3188,6 +3250,8 @@ static int survival_pick_free(uint16_t current_id, const uint16_t *temp_ids,
     for (unsigned i = 0; i < catalog.count && n < 2048; ++i) {
         const RcMission *m = &catalog.items[i];
         if (catalog_is_stale_custom_clone(m)) continue;
+        const RcMission *twin = catalog_free_twin(&catalog, m);
+        if (twin && twin != m) continue;
         if (m->id == current_id || locked[m->id] || survival_in_list(temp_ids, temp_count, m->id))
             continue;
         cand[n++] = m->id;
@@ -3514,8 +3578,17 @@ static void open_editor(uint16_t id, bool clone_new)
         uint16_t new_id = 0;
         if (!choose_clone_id(id, &new_id)) { snprintf(status, sizeof(status), "No free clone slot for this mission."); return; }
         active_clone_donor = (uint16_t)(id % 10000);
+        const RcMission *free_src = catalog_free_source(&catalog, m);
+        const RcMission *twin = catalog_free_twin(&catalog, m);
+        bool remapped = twin && twin != m;
         init_edit_from_mission(&working, m, true, new_id);
         working_new = true; working_dirty = true;
+        log_write("Clone created: selected=%u \"%s\" -> draft=%u donor=%u \"%s\" source_kind=%s free_twin=%s field=%u rank=%u time=%u",
+                  (unsigned)m->id, m->str[0][0], (unsigned)working.id,
+                  (unsigned)working.donor, free_src->str[0][0],
+                  remapped ? "story-version" : "free-mission",
+                  remapped ? "remapped" : "not-needed",
+                  (unsigned)working.field, (unsigned)working.rank, (unsigned)working.time);
     } else {
         RbEdit *existing = find_edit(id);
         if (existing) { working = *existing; working_new = false; working_dirty = false; }

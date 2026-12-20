@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.13` is a standalone PS Vita homebrew editor for the North American
+Build `00.14` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.13.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.14.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.13)
+### Mission Order browser (v00.14)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -161,12 +161,17 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   unique Mission Order key at `+0xe2` (`1604+` clone ordinal; the catalog now
   reads ordering from `+0xe2`, not the clear flag) and a unique save clear
   flag at `+0x16` (`803+` clone ordinal).
-- Story-mission clones are sanitized against a matching free mission
-  reference in the same field/category (base IDs below 10000): the clone uses
-  free-mission unlock/flag defaults (`+0x0a`/`+0xea`), the free mission's
-  support-NPC array at `+0x11c` instead of a story mission's full cast, and
-  the free module's `FieldBgm_tbl`/`Parameter_tbl` defaults (unless the user
-  explicitly edited the clone's BGM, and preserving the clone timer).
+- Free missions are the 20000–29999 rows with `+0xea == 0`; story versions
+  live below 10000 or at 30000+ (for example free 21298 vs story 31298,
+  free 20560 vs story 560). The browser hides story duplicates whose module
+  twin is present, and cloning a story row remaps to the free twin by module
+  prefix. Story-mission clones start from the free row's fields, strings and
+  support-NPC array `+0x11c`; any locale/field the user did not explicitly
+  edit gets the free twin's localized briefing/title, and clone rows always
+  use `+0x08=1`, `+0x0a=0`, `+0xea=0` (no story flag), clear story pointers
+  `+0xbc..+0xdf`, and copy only free-mission module defaults (preserving an
+  explicitly edited BGM and the clone timer). Clones of an already-free
+  mission keep that mission's own strings/module defaults.
 
 ### Build and repack
 
@@ -209,16 +214,34 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   mission reward/icon arrays, swaps field assets when a draft changes
   `FieldID_tbl`, and discards stale clone rows/module-table entries left by a
   previous build in the active input tree.
+- Every modified `.res` directory updates all three language TOC tables with
+  their own entries. Localized TR2 tables are appended/patched per locale,
+  shared tables patch all three locale TOCs, and inline selectors are written
+  explicitly as selector C (never inheriting an external selector). Rebuilding
+  a module directory (`module_add_group2_entries`) relocates every inline
+  group-5/6 payload that lived inside the old directory region
+  (`Parameter_tbl`, `FieldBgm_tbl`, `EventScript_tbl`, `ScriptTr2Field_str`,
+  `Table_Musen_*`, and the other per-locale tables) instead of leaving stale
+  offsets behind.
 - Custom clones use isolated donor-copied modules named
   `<clone ID>_<field>_CustomNN` (for example `31299_Park_Custom01.res`),
-  linked through free `god_game.res` group-0 slots and appended
-  `MissionModuleID_tbl` entries. The donor identifier is rewritten in place
-  in the module directory and embedded TR2 labels. Clone modules also get
-  `Version_str = "4\0"`, `Parameter_tbl[0]` synchronized to the edit timer
-  and `EventScript_tbl = 0xffffffff`; clone KST rows clear donor prerequisite,
-  event-flag and continuation fields, and `mission_dlc_ext.tr2` receives a
-  fresh version 4/type 7 row with `default_dlc.res` relinked through
-  `god_menu.res`.
+  linked through free `god_game.res` group-0 slots and new
+  `MissionModuleID_tbl` entries. `MissionModuleID_tbl` is extended inside each
+  stored locale table's directory region (the directory is rebuilt with the
+  new words, shifted group/TOC/name pointers and updated header descriptors),
+  so clone rows resolve the new module index in all three locales. Moderately
+  master-linked module slots (such as `561_Training_friar_NormalRank01.res`)
+  are detached from their package master before editing. The donor identifier
+  is rewritten in place in the module directory and embedded TR2 labels.
+  Clone modules also get `Version_str = "4\0"`, `Parameter_tbl[0]`
+  synchronized to the edit timer and `EventScript_tbl = 0xffffffff`; clone
+  KST rows clear donor prerequisite, event-flag and continuation fields, and
+  `mission_dlc_ext.tr2` receives a fresh version 4/type 7 row with
+  `default_dlc.res` relinked through `god_menu.res`.
+- The editor log records each clone creation/remap, loaded draft summaries,
+  story-string sanitization, build start/draft list, clone donor/module
+  plan, rebuilt KST blocks, preloaded copy targets, custom module builds,
+  `mission_dlc_ext.tr2` updates, module-table growth and success/failure.
 - Map preview UVs now use exact 384x96 tile pixel fractions on the
   2048x1024 `Base_Mission_Wallpaper.gxt` atlas (one banner per mission,
   mapped with the decompiled `get_mission_graph_index` switch).
@@ -259,7 +282,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.13.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.14.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

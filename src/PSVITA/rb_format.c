@@ -1,4 +1,5 @@
 #include "rb_format.h"
+#include "log.h"
 #include "vendor/miniz/miniz.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -561,24 +562,41 @@ static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
     if (id < 30000 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
     return row[4] == 2 && row[5] == 4 && rd16(row + 0xf0) == 7;
 }
-/* Free mission reference used to sanitize clones taken from story missions.
- * Base free missions live below ID 10000; story/DLC rows live in 20000+ and
- * carry story-only flags, full story support-NPC lists and story defaults. */
-static uint16_t find_free_reference_id(const RbKst *kst, uint32_t field, uint32_t category,
-                                       uint16_t exclude_id)
+/* PCSE00789 stores a story-mission version and a free-mission version for
+ * many missions in the same module slot (for example 560/20560 and
+ * 31298/21298).  Free-mission rows live in the 20000..29999 range with
+ * +0xea == 0; story rows live below 10000 or at 30000+ and carry story flags
+ * (+0x0a = 0xFF on base story rows), story scenario pointers (+0xcc) and
+ * story-localized briefings.  Always resolve clone defaults/strings against
+ * the free row, preferring the exact same module index (+0xe0). */
+static bool kst_row_is_free(uint16_t id, const uint8_t *row)
 {
-    uint16_t fallback = 0;
+    return id >= 20000 && id < 30000 && row && row[0xea] == 0;
+}
+uint16_t rb_kst_free_reference_id(const RbKst *kst, uint16_t donor_id)
+{
+    if (!kst || !donor_id) return 0;
+    const uint8_t *drow = NULL;
+    if (!rb_kst_row(kst, donor_id, &drow, NULL)) return 0;
+    uint16_t dmod = rd16(drow + 0xe0);
+    uint16_t dcat = rd16(drow + 0xf0);
+    uint8_t dtype = drow[4], dvar = drow[5], dfield = drow[7];
+    uint16_t best = 0;
+    int best_score = 0;
     for (uint32_t r = 0; r < kst->count; ++r) {
         const uint8_t *row = kst->data + kst->rows_off + (size_t)r * kst->stride;
         uint16_t id = rd16(row);
-        if (id >= 10000 || id == exclude_id) continue;
+        if (id == donor_id || !kst_row_is_free(id, row)) continue;
+        int score = 0;
+        if (rd16(row + 0xe0) == dmod) score += 1000;
         uint16_t cat = rd16(row + 0xf0);
-        if (cat < 1 || cat > 15) continue;
-        if (row[7] != (uint8_t)field) continue;
-        if (cat == category) return id;
-        if (!fallback) fallback = id;
+        if (row[7] == dfield && cat == dcat && row[4] == dtype && row[5] == dvar) score += 100;
+        else if (row[7] == dfield && cat == dcat) score += 50;
+        else if (row[7] == dfield) score += 10;
+        if (row[0x0a] == 0) score += 5;
+        if (score > best_score) { best_score = score; best = id; }
     }
-    return fallback;
+    return best;
 }
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
                   const uint16_t *clone_module_refs, const uint16_t *lsd_device_overrides,
@@ -642,12 +660,9 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     memset(clone_ref_ids, 0, sizeof(clone_ref_ids));
     for (unsigned i = 0; i < edit_count; ++i) {
         if (!edits[i].is_clone) continue;
-        const uint8_t *drow = NULL;
-        if (!edits[i].donor || !rb_kst_row(&orig[0], edits[i].donor, &drow, NULL)) continue;
-        uint32_t field = edits[i].meta_dirty ? edits[i].field : drow[7];
-        uint32_t cat = edits[i].reserved[0] && edits[i].reserved[0] <= 15 ?
-                       edits[i].reserved[0] : rd16(drow + 0xf0);
-        clone_ref_ids[i] = find_free_reference_id(&orig[0], field, cat, edits[i].donor);
+        uint16_t donor = edits[i].donor ? edits[i].donor : edits[i].id;
+        if (!rb_kst_row(&orig[0], donor, NULL, NULL)) continue;
+        clone_ref_ids[i] = rb_kst_free_reference_id(&orig[0], donor);
     }
     /* Survival chains: phase 1 is the root mission itself; +0x102 stores
      * phase 2..N in order, +0x110 stores their count (max 7) and +0x112 is
@@ -820,11 +835,19 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 free(b.data); goto fail;
             }
             const uint8_t *ref_row = NULL;
+            uint16_t ref_id = 0;
             if (ed && ed->is_clone && edit_index >= 0 && clone_ref_ids[edit_index]) {
-                if (!rb_kst_row(src, clone_ref_ids[edit_index], &ref_row, NULL)) ref_row = NULL;
+                ref_id = clone_ref_ids[edit_index];
+                if (!rb_kst_row(src, ref_id, &ref_row, NULL)) ref_row = NULL;
             }
+            bool donor_is_free = source_id >= 20000 && source_id < 30000 && src_row[0xea] == 0;
+            bool use_free_ref = ed && ed->is_clone && ref_row && !donor_is_free;
             uint8_t row[312];
-            memcpy(row, src_row, 312);
+            /* Story-mission clones start from the free-mission twin when
+             * available so story-only flags/pointers/icons/briefings never
+             * leak into the clone.  Clones of a free mission keep that free
+             * mission's own row/strings and only receive a fresh identity. */
+            memcpy(row, use_free_ref ? ref_row : src_row, 312);
             wr16(row, id);
             if (ed && ed->is_clone) {
                 if (!clone_module_refs || clone_module_refs[edit_index] == 0xFFFFu) {
@@ -845,20 +868,33 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                     wr16(row + 0xf0, ed->rank);
             }
             if (ed && ed->is_clone) {
-                /* Fresh custom mission identity: no donor prerequisites, event
-                 * flags, continuation chain, clear flag or Mission Order key. */
+                /* Fresh custom mission identity: free mission defaults, no
+                 * story flag, donor prerequisites/event flags/continuation
+                 * chain, clear flag or Mission Order key. */
                 row[4] = 2;
                 row[5] = 4;
                 row[7] = ed->field;
                 wr16(row + 0x08, 1);
-                wr16(row + 0x0a, ref_row ? rd16(ref_row + 0x0a) : 0x00FF);
+                wr16(row + 0x0a, 0);
                 memset(row + 0x0c, 0, 10);
                 memset(row + 0xbc, 0, 0xdf - 0xbc + 1);
                 row[0xe7] = 0; row[0xe9] = 0;
-                row[0xea] = ref_row ? ref_row[0xea] : 0;
+                row[0xea] = 0;
                 row[0xeb] = 0;
                 memset(row + 0x102, 0, 0x115 - 0x102 + 1);
                 wr16(row + 0xf0, 7);
+                if (lang == 0) {
+                    char dtitle[96] = "", rtitle[96] = "";
+                    rb_kst_text(&orig[0], source_id, rb_string_offsets[0], dtitle, sizeof(dtitle));
+                    if (use_free_ref) rb_kst_text(&orig[0], ref_id, rb_string_offsets[0], rtitle, sizeof(rtitle));
+                    log_write("KST clone %u: donor=%u donor_title=\"%s\" donor_kind=%s free_ref=%u free_title=\"%s\" field=%u rank=%u module_idx=%u flags(+08=1,+0a=0,+ea=0) strings=%s",
+                              (unsigned)id, (unsigned)source_id, dtitle,
+                              donor_is_free ? "free" : "story",
+                              use_free_ref ? (unsigned)ref_id : 0u, rtitle,
+                              (unsigned)ed->field, (unsigned)ed->rank,
+                              (unsigned)clone_module_refs[edit_index],
+                              use_free_ref ? "free-reference" : "donor-sanitized");
+                }
             }
             if (ed && ed->survival_dirty) {
                 unsigned sc = ed->survival_count > 7 ? 7 : ed->survival_count;
@@ -912,6 +948,21 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 } else if (ed && vi >= 2) {
                     int fi = vi - 2;
                     const char *text = ed->str[lang][fi];
+                    char donor_text[RB_MAX_STR], ref_text[RB_MAX_STR];
+                    /* A clone of a story mission keeps free-mission localized
+                     * strings for every field the user did not explicitly
+                     * edit (an untouched edit string still equals the donor). */
+                    if (ed->is_clone && use_free_ref && ref_id) {
+                        const char *dt = rb_kst_text(&orig[lang], source_id,
+                                                     rb_string_offsets[fi], donor_text,
+                                                     sizeof(donor_text));
+                        if (!strcmp(text, dt)) {
+                            const char *rt = rb_kst_text(&orig[lang], ref_id,
+                                                         rb_string_offsets[fi], ref_text,
+                                                         sizeof(ref_text));
+                            if (strcmp(rt, dt)) text = rt;
+                        }
+                    }
                     size_t len = strnlen(text, RB_MAX_STR);
                     if (len + 1 > rb_string_caps[fi]) {
                         snprintf(error, error_cap, "String too long for %s", rb_string_names[fi]);
@@ -924,7 +975,7 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                     ptr = new_at;
                 } else {
                     const uint8_t *var_row = src_row;
-                    if (ed && ed->is_clone && vi == 0 && ref_row) var_row = ref_row;
+                    if (ed && ed->is_clone && vi == 0 && use_free_ref) var_row = ref_row;
                     uint32_t old_ptr = rd32(var_row + var_offsets[vi]);
                     if (old_ptr + 2 > src->size) {
                         snprintf(error, error_cap, "Bad KST variable pointer"); free(b.data); goto fail;

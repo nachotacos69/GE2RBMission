@@ -47,7 +47,7 @@ int main(void)
         lsd_initial[0] != 10192 || lsd_initial[1] != 10190) {
         printf("lsd mission lookup mismatch %u %u\n", lsd_initial[0], lsd_initial[1]); return 1;
     }
-    RbEdit edits[5]; memset(edits, 0, sizeof(edits));
+    RbEdit edits[6]; memset(edits, 0, sizeof(edits));
     RbEdit *e = &edits[0];
     e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
     copy_mission_strings(k, 562, e);
@@ -150,8 +150,23 @@ int main(void)
     st->enemy_dirty = 1; st->class_op_count = 1;
     st->class_ops[0] = (RbClassOp){1, 4, 562, 2};
 
+    /* Story-version twin of a free mission (donor 31298, free twin 21298):
+     * field swap + donor class import appends group-2 entries and must not
+     * corrupt inline group-5/6 tables in any locale, and untouched story
+     * briefings must be replaced by the free twin's strings. */
+    RbEdit *tw = &edits[5];
+    tw->id = 31301; tw->donor = 31298; tw->is_clone = 1; tw->kst_dirty = 1;
+    tw->meta_dirty = 1; tw->time = 2400; tw->type = 2; tw->variant = 4;
+    tw->rank = 15; tw->field = 54; tw->reserved[0] = 5;
+    copy_mission_strings(k, 31298, tw);
+    snprintf(tw->str[0][0], rb_string_caps[0], "Twin Clean Clone");
+    tw->enemy_dirty = 1; tw->class_op_count = 1;
+    tw->class_ops[0] = (RbClassOp){1, 2, 21311, 4};
+    tw->bgm_dirty = 1;
+    tw->bgm[0] = 209; tw->bgm[1] = 36; tw->bgm[2] = 264; tw->bgm[3] = 38; tw->bgm[4] = 39;
+
     char msg[256] = "";
-    bool ok = rb_game_build(&g, edits, 5, msg, sizeof(msg));
+    bool ok = rb_game_build(&g, edits, 6, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);
     for (int l = 0; l < RB_LOCALES; ++l) free(kdata[l]);
     rb_game_close(&g);

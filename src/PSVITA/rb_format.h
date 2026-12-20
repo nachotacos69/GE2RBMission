@@ -173,6 +173,7 @@ bool rb_kst_parse(uint8_t *data, size_t size, RbKst *out);
 bool rb_kst_row(const RbKst *kst, uint16_t id, const uint8_t **row, uint32_t *rank);
 const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
                         char *scratch, size_t scratch_size);
+uint16_t rb_kst_free_reference_id(const RbKst *kst, uint16_t donor_id);
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
                   const uint16_t *clone_module_refs,
                   const uint16_t *lsd_device_overrides,

@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.13 continuation session)
+Updated: 2026-12-20 (build 00.14 continuation session)
 
 ## Resume here
 
@@ -432,3 +432,54 @@ Updated: 2026-12-20 (build 00.13 continuation session)
   build/enemy-db load.
 - Verified host build + `tests/host_validate.py`, `tests/test_ge2rb_formats.py`,
   `make` publishing 00.13.
+
+
+## 2026-12-20 editor build 00.14 — correct multi-locale TOCs, module directory integrity, free-twin clones, diagnostics
+
+- Root causes fixed for custom missions still loading a stock/story mission:
+  1. `MissionModuleID_tbl` was appended after `god_game.res`'s old
+     directory/data_start boundary in a master-linked envelope, so the game's
+     loader read unrelated bytes instead of the new module-slot word. It is
+     now extended by rebuilding all three stored locale directory tables
+     (`extend_mission_module_table`), inserting the new words after each
+     table, shifting subsequent directory bytes, and updating header table
+     descriptors, group-directory offsets, TOC `names_ptr` arrays and inline
+     group-5/6 locations in every locale. Verified every locale resolves all
+     725 words and the clone module slot.
+  2. `module_add_group2_entries` assumed every inline selector-C payload lived
+     at/after old `data_start`. Mission modules store group-5/6 tables
+     (Parameter/FieldBgm/EventScript/ScriptTr2Field/Table_Musen_*) inside the
+     wire directory region; rebuilding it left dangling offsets and corrupted
+     those tables (e.g. Parameter_tbl bytes turned into garbage, EventScript
+     lost `0xffffffff`). All inline payload slices with old offset < data_start
+     are now copied/relocated and their TOCs updated; host tests assert all
+     locale Parameter/Musen/group-6 tables survive field-swap + class-import
+     appends.
+  3. `patch_table_blob`/`patch_group5_words` now snapshot every locale TOC
+     entry before appending (avoiding stale `mod->data` pointers after realloc)
+     and write explicit inline selector C. Non-localized tables patch all
+     three locale TOCs; localized tables patch only their own locale entry.
+     `default_db.res` KST patches also use explicit selector C.
+- Story/free identity correction: free missions are 20000..29999 rows with
+  `+0xea==0`; story versions are <10000/30000+ rows (560/20560,
+  31298/21298, ...). The previous reference search used IDs <10000 (actually
+  story rows) and fallback `+0x0a=0xFF`, causing clones of free/story twins
+  to inherit story flags/briefings. `rb_kst_free_reference_id()` now prefers
+  the free twin in the exact same module index `+0xe0`; story clones start
+  from the free row, force `+0x08=1/+0x0a=0/+0xea=0`, clear story pointers
+  `+0xbc..+0xdf`, and substitute free-twin localized strings only for fields
+  the user did not edit. Clones of already-free missions (e.g. 20647) keep
+  their own strings/BGM/Parameter module defaults. The editor browser hides
+  story duplicates and remaps story selections to their free twin; loaded
+  old drafts are sanitized and logged.
+- Logging: editor.log now records clone creation/remap/donor title, loaded
+  draft summaries, sanitized story strings, build draft list, clone module
+  plan (donor/module/slot/table index/free reference), rebuilt KST blob sizes/
+  blocks, every preloaded `mission.kst` copy target, custom module builds,
+  DLC extension updates, MissionModuleID_tbl growth and final OK/failure.
+- Added host regression: third clone 31301 (donor story 31298, free twin
+  21298, field 54, class import, user BGM) asserts free-twin briefings in all
+  three locales, clone flags, three-locale module tables, preserved
+  Parameter/Musen/group-6 inline data, all-locale `MissionModuleID_tbl`
+  entries and all-locale DLC extension rows. Also validated user format-07
+  project `31299` with clean output. `make` publishes 00.14.
