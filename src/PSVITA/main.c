@@ -14,6 +14,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/types.h>
 #include <vitaGL.h>
 
 #include <stdbool.h>
@@ -24,9 +25,12 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.03"
+#define BUILD_VERSION "00.04"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
+/* Several parser structs are large; keep generous main-thread stack headroom
+ * (large encounter objects are also heap-allocated in the UI/build paths). */
+const SceSize sceUserMainThreadStackSize = 1024 * 1024;
 #endif
 
 #define RGBA(r,g,b,a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
@@ -86,7 +90,7 @@ static void rebuild_visible(void)
     visible_count = 0;
     for (unsigned i = 0; i < catalog.count; ++i) {
         const RcMission *m = catalog.items + i;
-        if (rank_filter && m->rank != rank_filter - 1) continue;
+        if (rank_filter && m->rank != rank_filter) continue;
         bool clone = false;
         for (unsigned e = 0; e < edit_count; ++e) if (edits[e].is_clone && edits[e].id == m->id) clone = true;
         if (tab == TAB_BASE && (m->id >= 10000 || clone)) continue;
@@ -99,7 +103,7 @@ static void rebuild_visible(void)
         if (!edits[e].is_clone) continue;
         if (rc_find(&catalog, edits[e].id)) continue;
         if (tab == TAB_BASE || tab == TAB_EXPANSION) continue;
-        if (rank_filter && edits[e].rank != rank_filter - 1) continue;
+        if (rank_filter && edits[e].rank != rank_filter) continue;
         if (visible_count < 1024) visible_ids[visible_count++] = edits[e].id;
     }
     if (selected >= visible_count) selected = visible_count ? visible_count - 1 : 0;
@@ -378,6 +382,10 @@ static uint32_t rd32_local(const RbTr2 *t, uint32_t row)
     const uint8_t *p = t->data + pos + row * 4;
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
+static uint16_t edit_module_mission(const RbEdit *edit)
+{
+    return (edit && edit->is_clone && edit->donor) ? edit->donor : (edit ? edit->id : 0);
+}
 static bool reload_encounter(RbEncounter *enc, uint16_t mission_id, const RbEdit *edit,
                              char *err, size_t errcap)
 {
@@ -392,6 +400,14 @@ static bool cell_u32(const RbTr2 *t, int col, uint32_t row, unsigned off, uint32
     const uint8_t *c = rb_tr2_cell(t, col, row, &len);
     if (!c || off + 4 > len) return false;
     *out = (uint32_t)c[off] | (uint32_t)c[off + 1] << 8 | (uint32_t)c[off + 2] << 16 | (uint32_t)c[off + 3] << 24;
+    return true;
+}
+static bool cell_u16(const RbTr2 *t, int col, uint32_t row, unsigned off, uint16_t *out)
+{
+    uint32_t len = 0;
+    const uint8_t *c = rb_tr2_cell(t, col, row, &len);
+    if (!c || off + 2 > len) return false;
+    *out = (uint16_t)(c[off] | (uint16_t)c[off + 1] << 8);
     return true;
 }
 static bool cell_u8(const RbTr2 *t, int col, uint32_t row, unsigned off, uint8_t *out)
@@ -460,16 +476,18 @@ static void open_enemy_db_screen(void)
 
 static void open_enemy_class_detail(RbEnemies *en, unsigned row)
 {
-    RbEncounter enc; char err[180];
-    if (!reload_encounter(&enc, working.id, &working, err, sizeof(err))) {
-        snprintf(status, sizeof(status), "%s", err); return;
+    char err[180] = "";
+    RbEncounter *enc = calloc(1, sizeof(*enc));
+    if (!enc) { snprintf(status, sizeof(status), "Out of memory opening enemy."); return; }
+    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "%s", err); free(enc); return;
     }
     int cur = 0;
     for (;;) {
-        if (!enc.tab[RB_TAB_EN_BASE].present) { rb_game_encounter_free(&enc); return; }
-        RbTr2 *t = &enc.tab[RB_TAB_EN_BASE].tr2;
+        if (!enc->tab[RB_TAB_EN_BASE].present) { rb_game_encounter_free(enc); free(enc); return; }
+        RbTr2 *t = &enc->tab[RB_TAB_EN_BASE].tr2;
         int row_index = rb_tr2_row_index(t, en->ids[row]);
-        if (row_index < 0) { rb_game_encounter_free(&enc); return; }
+        if (row_index < 0) { rb_game_encounter_free(enc); free(enc); return; }
         uint32_t r = (uint32_t)row_index;
         int c_hp = rb_tr2_column(t, "en_base_hp");
         int c_lim = rb_tr2_column(t, "en_base_entry_limit");
@@ -501,7 +519,7 @@ static void open_enemy_class_detail(RbEnemies *en, unsigned row)
         }
         char footer[220];
         snprintf(footer, sizeof(footer), "Model: %s  behavior: %s", en->internal[row],
-                 enc.tab[RB_TAB_EN_BASE].present ? en->internal[row] : "?");
+                 enc->tab[RB_TAB_EN_BASE].present ? en->internal[row] : "?");
         ui_text_box(28, 430, 900, 22, 15, MUTED, footer);
         ui_text_box(28, 464, 900, 24, 16, GOLD, "Up/Down field   Cross edit   Circle back");
         ui_text_box(28, 492, 900, 22, 15, TEXT, status);
@@ -541,45 +559,53 @@ static void open_enemy_class_detail(RbEnemies *en, unsigned row)
                 }
             }
             if (need_reload) {
-                if (!reload_encounter(&enc, working.id, &working, err, sizeof(err)))
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
                     snprintf(status, sizeof(status), "%s", err);
             }
         }
     }
-    rb_game_encounter_free(&enc);
+    rb_game_encounter_free(enc);
+    free(enc);
 }
 
 static void open_enemy_screen(void)
 {
     char err[180] = "";
     if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
-    RbEnemies en;
-    if (!rb_game_enemies_load(&game, working.id, &en, err, sizeof(err))) {
-        snprintf(status, sizeof(status), "%s", err); return;
+    RbEnemies *en = calloc(1, sizeof(*en));
+    RbEncounter *enc = calloc(1, sizeof(*enc));
+    if (!en || !enc) {
+        free(en); free(enc);
+        snprintf(status, sizeof(status), "Out of memory opening enemies.");
+        return;
+    }
+    if (!rb_game_enemies_load(&game, edit_module_mission(&working), en, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "%s", err);
+        free(en); free(enc);
+        return;
     }
     if (!working.enemy_dirty || working.enemy_count == 0) {
-        working.enemy_count = (uint8_t)en.rows;
-        for (unsigned r = 0; r < en.rows; ++r)
+        working.enemy_count = (uint8_t)en->rows;
+        for (unsigned r = 0; r < en->rows; ++r)
             for (int l = 0; l < RB_LOCALES; ++l)
-                snprintf(working.enemy[r][l], 64, "%s", en.display[r][l]);
+                snprintf(working.enemy[r][l], 64, "%s", en->display[r][l]);
     } else {
-        if (working.enemy_count < en.rows) {
-            for (unsigned r = working.enemy_count; r < en.rows; ++r)
+        if (working.enemy_count < en->rows) {
+            for (unsigned r = working.enemy_count; r < en->rows; ++r)
                 for (int l = 0; l < RB_LOCALES; ++l)
-                    snprintf(working.enemy[r][l], 64, "%s", en.display[r][l]);
+                    snprintf(working.enemy[r][l], 64, "%s", en->display[r][l]);
         }
-        working.enemy_count = (uint8_t)en.rows;
+        working.enemy_count = (uint8_t)en->rows;
     }
     unsigned sel = 0;
-    RbEncounter enc;
-    bool have_enc = reload_encounter(&enc, working.id, &working, err, sizeof(err));
+    bool have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
     for (;;) {
         uint32_t hp1[RB_MAX_ENEMIES] = {0}; uint8_t lim[RB_MAX_ENEMIES] = {0};
-        if (have_enc && enc.tab[RB_TAB_EN_BASE].present) {
-            RbTr2 *t = &enc.tab[RB_TAB_EN_BASE].tr2;
+        if (have_enc && enc->tab[RB_TAB_EN_BASE].present) {
+            RbTr2 *t = &enc->tab[RB_TAB_EN_BASE].tr2;
             int c_hp = rb_tr2_column(t, "en_base_hp"), c_lim = rb_tr2_column(t, "en_base_entry_limit");
-            for (unsigned r = 0; r < en.rows; ++r) {
-                int ri = rb_tr2_row_index(t, en.ids[r]);
+            for (unsigned r = 0; r < en->rows; ++r) {
+                int ri = rb_tr2_row_index(t, en->ids[r]);
                 if (ri >= 0) {
                     if (c_hp >= 0) cell_u32(t, c_hp, (uint32_t)ri, 0, &hp1[r]);
                     if (c_lim >= 0) cell_u8(t, c_lim, (uint32_t)ri, 0, &lim[r]);
@@ -589,21 +615,21 @@ static void open_enemy_screen(void)
         ui_begin();
         ui_text_box(28, 16, 900, 32, 23, GOLD, "Mission enemies — roster, stats and localized TR2 names");
         ui_text_box(28, 50, 900, 22, 16, MUTED, "Cross opens class fields. Triangle opens the global enemy database. Circle returns.");
-        for (unsigned r = 0; r < en.rows && r < 8; ++r) {
+        for (unsigned r = 0; r < en->rows && r < 8; ++r) {
             int y = 82 + (int)r * 44;
             ui_fill(28, y, 900, 40, r == sel ? SELECTED : PANEL);
             char line[260];
-            snprintf(line, sizeof(line), "%u  id=%u  %-22s  HP %u  lim %u  [%s]", r, en.ids[r], en.internal[r],
-                     hp1[r], lim[r], r < working.enemy_count ? working.enemy[r][0] : en.display[r][0]);
+            snprintf(line, sizeof(line), "%u  id=%u  %-22s  HP %u  lim %u  [%s]", r, en->ids[r], en->internal[r],
+                     hp1[r], lim[r], r < working.enemy_count ? working.enemy[r][0] : en->display[r][0]);
             ui_text_box(40, y + 8, 870, 26, 17, TEXT, line);
         }
-        if (en.rows) {
-            int y = 82 + (int)(en.rows < 8 ? en.rows : 8) * 44 + 4;
+        if (en->rows) {
+            int y = 82 + (int)(en->rows < 8 ? en->rows : 8) * 44 + 4;
             ui_text_box(28, y, 900, 24, 16, ACCENT, "Selected enemy display names (3 stored languages):");
             for (int l = 0; l < RB_LOCALES; ++l) {
                 char line[180];
                 snprintf(line, sizeof(line), "Lang %d: %s", l + 1,
-                         sel < working.enemy_count ? working.enemy[sel][l] : en.display[sel][l]);
+                         sel < working.enemy_count ? working.enemy[sel][l] : en->display[sel][l]);
                 ui_text_box(40, y + 22 + l * 21, 870, 21, 16, TEXT, line);
             }
         }
@@ -612,17 +638,19 @@ static void open_enemy_screen(void)
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
-        if (p & SCE_CTRL_DOWN) { if (sel + 1 < en.rows) ++sel; }
-        if ((p & SCE_CTRL_CROSS) && en.rows) {
-            open_enemy_class_detail(&en, sel);
-            if (have_enc) rb_game_encounter_free(&enc);
-            have_enc = reload_encounter(&enc, working.id, &working, err, sizeof(err));
+        if (p & SCE_CTRL_DOWN) { if (sel + 1 < en->rows) ++sel; }
+        if ((p & SCE_CTRL_CROSS) && en->rows) {
+            open_enemy_class_detail(en, sel);
+            if (have_enc) rb_game_encounter_free(enc);
+            have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
         }
         if (p & SCE_CTRL_TRIANGLE) open_enemy_db_screen();
         if (p & SCE_CTRL_CIRCLE) break;
     }
-    if (have_enc) rb_game_encounter_free(&enc);
-    rb_game_enemies_free(&en);
+    if (have_enc) rb_game_encounter_free(enc);
+    rb_game_enemies_free(en);
+    free(en);
+    free(enc);
 }
 
 static void describe_quest_cell(const RbTr2 *t, int col, uint32_t row, char *out, size_t cap)
@@ -749,7 +777,7 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id)
                 } else snprintf(status, sizeof(status), "Column %s is an array/read-only column", quest_col_label(cur));
             }
             if (reload) {
-                if (!reload_encounter(enc, working.id, &working, err, sizeof(err)))
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
                     snprintf(status, sizeof(status), "%s", err);
             }
         }
@@ -760,29 +788,29 @@ static void open_spawns_screen(void)
 {
     char err[180] = "";
     if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
-    RbEncounter enc;
-    if (!reload_encounter(&enc, working.id, &working, err, sizeof(err))) {
-        snprintf(status, sizeof(status), "%s", err); return;
+    RbEncounter *enc = calloc(1, sizeof(*enc));
+    if (!enc) { snprintf(status, sizeof(status), "Out of memory opening spawns."); return; }
+    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "%s", err); free(enc); return;
     }
-    if (!enc.tab[RB_TAB_QUEST_FLOW].present) {
+    if (!enc->tab[RB_TAB_QUEST_FLOW].present) {
         snprintf(status, sizeof(status), "This mission module has no quest_flow.tr2.");
-        rb_game_encounter_free(&enc); return;
+        rb_game_encounter_free(enc); free(enc); return;
     }
     unsigned sel = 0;
     for (;;) {
-        RbTr2 *t = &enc.tab[RB_TAB_QUEST_FLOW].tr2;
+        RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
         ui_begin();
         ui_text_box(28, 14, 900, 30, 23, GOLD, "Mission spawns / quest_flow.tr2");
         char sub[180];
-        snprintf(sub, sizeof(sub), "%u quest rows  %u enemy classes  %u spawn volumes", t->count, enc.class_count, enc.volume_count);
+        snprintf(sub, sizeof(sub), "%u quest rows  %u enemy classes  %u spawn volumes", t->count, enc->class_count, enc->volume_count);
         ui_text_box(28, 44, 900, 22, 15, MUTED, sub);
         unsigned start = sel > 9 ? sel - 9 : 0;
         for (unsigned r = 0; r < 10 && start + r < t->count; ++r) {
             uint32_t row = start + r;
             int y = 72 + (int)r * 38;
             ui_fill(24, y, 912, 34, row == sel ? SELECTED : PANEL);
-            char s1[32] = "", vol[64] = "", line[260];
-            uint32_t v = 0;
+            char vol[64] = "", line[260];
             int c_start = rb_tr2_column(t, "quest_flow_start_condition");
             int c_end = rb_tr2_column(t, "quest_flow_end_condition");
             int c_cls = rb_tr2_column(t, "quest_flow_enemy_entry_class_id");
@@ -790,9 +818,10 @@ static void open_spawns_screen(void)
             int c_del = rb_tr2_column(t, "quest_flow_enemy_entry_delay");
             int c_vol = rb_tr2_column(t, "quest_flow_enemy_entry_volume");
             int c_goal = rb_tr2_column(t, "quest_flow_is_mission_goal");
-            uint32_t sc = 0, ec = 0, cls = 0, num = 0, del = 0, goal = 0;
-            if (c_start >= 0) cell_u32(t, c_start, row, 0, &sc);
-            if (c_end >= 0) cell_u32(t, c_end, row, 0, &ec);
+            uint32_t cls = 0, num = 0, del = 0, goal = 0;
+            uint16_t sc = 0, ec = 0;
+            if (c_start >= 0) cell_u16(t, c_start, row, 0, &sc);
+            if (c_end >= 0) cell_u16(t, c_end, row, 0, &ec);
             if (c_cls >= 0) cell_u8(t, c_cls, row, 0, (uint8_t *)&cls);
             if (c_num >= 0) cell_u8(t, c_num, row, 0, (uint8_t *)&num);
             if (c_del >= 0) cell_u8(t, c_del, row, 0, (uint8_t *)&del);
@@ -810,11 +839,12 @@ static void open_spawns_screen(void)
         if (p & SCE_CTRL_DOWN) { if (sel + 1 < t->count) ++sel; }
         if ((p & SCE_CTRL_CROSS) && t->count) {
             uint32_t row_id = rd32_local(t, sel);
-            edit_quest_row(&enc, row_id);
+            edit_quest_row(enc, row_id);
         }
         if (p & SCE_CTRL_CIRCLE) break;
     }
-    rb_game_encounter_free(&enc);
+    rb_game_encounter_free(enc);
+    free(enc);
 }
 
 static bool save_working_to_drafts(void)
@@ -840,6 +870,7 @@ static void open_editor(uint16_t id, bool clone_new)
         if (!e->is_clone) { snprintf(status, sizeof(status), "Mission %u not found in catalog.", id); return; }
         working = *e; working_new = false; working_dirty = false;
     } else if (clone_new) {
+        if (!m) { snprintf(status, sizeof(status), "Select a stock mission to clone."); return; }
         uint16_t new_id = 0;
         if (!choose_clone_id(id, &new_id)) { snprintf(status, sizeof(status), "No free clone slot for this mission."); return; }
         active_clone_donor = (uint16_t)(id % 10000);
@@ -856,7 +887,7 @@ static void open_editor(uint16_t id, bool clone_new)
         ui_text_box(26, 12, 640, 32, 23, GOLD, edit_title(&working));
         char sub[160];
         snprintf(sub, sizeof(sub), "ID %u%s  rank %u  field %u  time %us", working.id,
-                 working.is_clone ? " (clone)" : "", (unsigned)working.rank + 1,
+                 working.is_clone ? " (clone)" : "", (unsigned)working.rank,
                  (unsigned)working.field, working.time);
         ui_text_box(26, 44, 640, 22, 16, MUTED, sub);
         for (unsigned r = 0; r < ED_COUNT; ++r) {
@@ -869,7 +900,7 @@ static void open_editor(uint16_t id, bool clone_new)
                 snprintf(value, sizeof(value), "%.34s%s", s, strlen(s) > 34 ? "..." : "");
                 if (strcmp(working.str[1][r], s) || strcmp(working.str[2][r], s)) strncat(value, " [3 langs]", sizeof(value) - strlen(value) - 1);
             } else if (r == ED_TIME) snprintf(value, sizeof(value), "%u s", working.time);
-            else if (r == ED_RANK) snprintf(value, sizeof(value), "%u", (unsigned)working.rank + 1);
+            else if (r == ED_RANK) snprintf(value, sizeof(value), "%u", (unsigned)working.rank);
             else if (r == ED_FIELD) snprintf(value, sizeof(value), "%u  (%.20s)", working.field, edit_field_name(&working));
             else if (r == ED_ENEMIES) snprintf(value, sizeof(value), "%s", working.enemy_dirty ? "edited" : "Cross to inspect");
             else if (r == ED_SPAWNS) snprintf(value, sizeof(value), "Cross to edit quest_flow");
@@ -883,7 +914,7 @@ static void open_editor(uint16_t id, bool clone_new)
         ui_text_box(684, 232, 250, 120, 15, MUTED,
                     "All string edits show three language bars. Enemy display names and cloned mission strings are written back with the 3-locale TOC repack on build.");
         ui_text_box(26, 490, 910, 22, 16, GOLD, "Up/Down row   Cross edit/open   Left/Right adjust   Start save draft   Circle back");
-        char footer[220];
+        char footer[360];
         snprintf(footer, sizeof(footer), "%s%s", working_dirty ? "UNSAVED  " : "", status);
         ui_text_box(26, 514, 910, 22, 15, TEXT, footer);
         ui_present();
@@ -899,8 +930,8 @@ static void open_editor(uint16_t id, bool clone_new)
                 working.time = (uint16_t)v; working.meta_dirty = 1; working.kst_dirty = 1; working_dirty = true;
             } else if (editor_row == ED_RANK) {
                 int v = (int)working.rank + dir;
-                if (v < 0) v = 14;
-                if (v > 14) v = 0;
+                if (v < 1) v = 15;
+                if (v > 15) v = 1;
                 working.rank = (uint8_t)v; working.meta_dirty = 1; working.kst_dirty = 1; working_dirty = true;
             } else if (editor_row == ED_FIELD) {
                 int v = (int)working.field + dir;
@@ -946,16 +977,12 @@ static void draw_browser(void)
 {
     ui_begin();
     ui_text_box(26, 10, 600, 30, 22, GOLD, "GOD EATER 2 RAGE BURST — Mission Editor");
-    char head[200];
+    char head[200], rank_text[16];
+    if (rank_filter) snprintf(rank_text, sizeof(rank_text), "%u", rank_filter);
+    else snprintf(rank_text, sizeof(rank_text), "ALL");
     snprintf(head, sizeof(head), "TAB: %s   Rank: %s   %u missions   Drafts: %u",
-             tab_names[tab], rank_filter ? (rank_filter == 1 ? "1" : "1+") : "ALL", visible_count, edit_count);
+             tab_names[tab], rank_text, visible_count, edit_count);
     ui_text_box(26, 40, 910, 22, 16, MUTED, head);
-    if (rank_filter) {
-        /* Show actual rank number (1..15). */
-        snprintf(head, sizeof(head), "TAB: %s   Rank: %u   %u missions   Drafts: %u",
-                 tab_names[tab], rank_filter, visible_count, edit_count);
-        ui_text_box(26, 40, 910, 22, 16, MUTED, head);
-    }
     for (unsigned r = 0; r < 10 && browser_scroll + r < visible_count; ++r) {
         unsigned idx = browser_scroll + r;
         const RcMission *m = rc_find(&catalog, (uint16_t)visible_ids[idx]);
@@ -967,8 +994,8 @@ static void draw_browser(void)
         const char *title = ee ? edit_title(ee) : m ? m->str[0][0] : "?";
         unsigned rank = ee ? ee->rank : m ? m->rank : 0;
         unsigned field = ee ? ee->field : m ? m->field : 0;
-        snprintf(line, sizeof(line), "%c %-5u R%-2u F%-2u  %s", clone ? '*' : ' ', visible_ids[idx],
-                 rank + 1, field, title);
+        snprintf(line, sizeof(line), "%c %-5u R%-2u F%-2u  %.52s", clone ? '*' : ' ', visible_ids[idx],
+                 rank, field, title);
         ui_text_box(34, y + 6, 556, 24, 18, TEXT, line);
     }
     /* Details panel */
@@ -1045,6 +1072,40 @@ static void open_briefing(uint16_t id)
     }
 }
 
+static bool copy_override_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb");
+    if (!in) return false;
+    uint8_t buf[4096];
+    FILE *out = fopen(dst, "wb");
+    if (!out) { fclose(in); return false; }
+    bool ok = true;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    }
+    if (ferror(in)) ok = false;
+    if (fclose(out) != 0) ok = false;
+    fclose(in);
+    if (!ok) remove(dst);
+    return ok;
+}
+static void install_executable_patches(void)
+{
+    const char *src = DATA_DIR "/missionorder.self";
+    FILE *probe = fopen(src, "rb");
+    if (!probe) return; /* optional: only present when packaged */
+    fclose(probe);
+    sceIoMkdir("ux0:rePatch", 0777);
+    sceIoMkdir("ux0:rePatch/PCSE00789", 0777);
+    sceIoMkdir("ux0:rePatch/PCSE00789/bin", 0777);
+    bool ok = copy_override_file(src, "ux0:rePatch/PCSE00789/bin/missionorder.self");
+    if (ok) {
+        copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/self_auth.bin");
+        copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/bin/self_auth.bin");
+    }
+    log_write("Executable override install %s", ok ? "OK" : "FAILED");
+}
 static void do_build(void)
 {
     if (!edit_count) { snprintf(status, sizeof(status), "No saved drafts to build. Edit a mission and press Start."); return; }
@@ -1053,6 +1114,7 @@ static void do_build(void)
     ui_loading("Building 3-locale mission resources into ux0:rePatch/PCSE00789...", 0, 1);
     char msg[220] = "";
     bool ok = rb_game_build(&game, edits, edit_count, msg, sizeof(msg));
+    if (ok) install_executable_patches();
     snprintf(status, sizeof(status), "%s", msg);
     log_write("Build %s: %s", ok ? "OK" : "FAILED", msg);
     ui_loading(msg, 1, 1);
@@ -1107,9 +1169,9 @@ int main(void)
         if (!visible_count) continue;
         uint16_t id = (uint16_t)visible_ids[selected];
         if (p & SCE_CTRL_CROSS) open_editor(id, false);
-        if (p & SCE_CTRL_SELECT && tab != TAB_CUSTOM) open_editor(id, true);
+        if ((p & SCE_CTRL_TRIANGLE) && tab != TAB_CUSTOM) open_editor(id, true);
         if (p & SCE_CTRL_SQUARE) open_briefing(id);
-        if (p & SCE_CTRL_START) do_build();
+        if (p & (SCE_CTRL_START | SCE_CTRL_SELECT)) do_build();
         if (p & SCE_CTRL_CIRCLE) {
             if (confirm_yesno("Exit GE2RB Mission Editor? Saved drafts remain in data.")) done = true;
         }

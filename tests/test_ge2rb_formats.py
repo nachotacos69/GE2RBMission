@@ -78,6 +78,18 @@ def main():
         assert struct.unpack_from('<H', row, 0x110)[0] == 4
         assert struct.unpack_from('<4H', row, 0x102) == (20858, 20859, 20861, 20862)
         assert struct.unpack_from('<H', row, 0x112)[0] == 1
+        # Multi-mission samples across all six Mission Order types parse cleanly;
+        # the Result module carries an identical mission.kst lookup copy.
+        for ident in (560, 562, 20853, 20857, 20821, 21147, 21235, 21249, 31276):
+            sample = game.mission_module(ident)
+            assert sample.lang_count == 3
+            assert any(e.label.endswith('en_base.tr2') for e in sample.entries[0][2])
+            assert any(e.label.endswith('quest_flow.tr2') for e in sample.entries[0][2])
+            assert len(Tr2(sample.read_entry(next(e for e in sample.entries[0][2]
+                                                   if e.label.endswith('quest_flow.tr2')))).column_list) == 20
+        for lang in range(3):
+            assert (game.result.read_entry(game.result.find(lang, 2, 'mission.kst')) ==
+                    game.db.read_entry(game.db.find(lang, 2, 'mission.kst')))
         tree = game.game.child(game.game.find(0, 0, 'god_game_tree_rls.res'))
         assert tree.table_count == 1 and tree.lang_count == 3
         assert [e.label for e in tree.entries[2][1]] == ['tree.self']

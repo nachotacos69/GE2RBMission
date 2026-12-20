@@ -167,3 +167,21 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   so no EBOOT patch is required; demonstrated stock chains 20857, 20900 etc.
 - Host validator `tests/host_validate.py` passes with `tests/host_rb_test.c`;
   `tests/test_ge2rb_formats.py` passes. Output build version bumped to 00.03.
+
+
+## 2026-12-20 editor build 00.04 — crash and workflow fixes
+
+- Fixed psp2core crashes: removed 207 KiB `RbEncounter` and 49 KiB `RbEnemies`
+  stack locals from main/enemy/spawn/detail/build paths (heap-allocated),
+  removed 64 KiB stack buffer in `copy_stream`, shrank `RbTr2` type columns,
+  set main thread stack to 1 MiB. Earlier crash dumps in
+  `/storage/emulated/0/GE2RB/logs` were build 00.03 app crashes.
+- Fixed uninitialized encounter cleanup in `reload_encounter`, clone drafts
+  using donor module for enemy/spawn loaders, rank display/filter off-by-one,
+  browser button mapping (Triangle clone, Select/Start build), and prevented
+  cloning non-catalog clones.
+- Build now updates the Result module's copied `mission.kst` tables as well as
+  default_db, and `data/` carries `missionorder.self` + `self_auth.bin`; the
+  app auto-installs the executable override into rePatch during Build.
+- Added multi-mission sample checks and Result KST verification to host and
+  format tests.

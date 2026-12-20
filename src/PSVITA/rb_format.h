@@ -127,7 +127,7 @@ typedef struct {
         uint32_t pos, offsets_pos, flags, size, expanded;
         uint32_t width;
         char name[48];
-        char type[48];
+        char type[16];
     } col[RB_TR2_MAX_COLUMNS];
 } RbTr2;
 

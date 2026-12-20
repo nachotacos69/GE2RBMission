@@ -1,28 +1,32 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.03` is a standalone PS Vita homebrew editor for the North American
+Build `00.04` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.03.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.04.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
 ```text
-data/catalog.vcat   -> ux0:data/GE2RBMission/catalog.vcat
-data/maps.vmap      -> ux0:data/GE2RBMission/maps.vmap
-data/resources.vdb  -> ux0:data/GE2RBMission/resources.vdb
-data/enemies.vdb    -> ux0:data/GE2RBMission/enemies.vdb
-data/controls.vbtn  -> ux0:data/GE2RBMission/controls.vbtn
+data/catalog.vcat          -> ux0:data/GE2RBMission/catalog.vcat
+data/maps.vmap             -> ux0:data/GE2RBMission/maps.vmap
+data/resources.vdb         -> ux0:data/GE2RBMission/resources.vdb
+data/enemies.vdb           -> ux0:data/GE2RBMission/enemies.vdb
+data/controls.vbtn         -> ux0:data/GE2RBMission/controls.vbtn
+data/missionorder.self     -> ux0:data/GE2RBMission/missionorder.self
+data/self_auth.bin         -> ux0:data/GE2RBMission/self_auth.bin
 ```
 
 Enable **Unsafe Homebrew** in HENkaku settings. The editor reads the installed
 base and update decrypted through the VitaShell `sceAppMgrGameDataMount`
 approach (base `ux0:app/PCSE00789`, update `ux0:patch/PCSE00789`). Both trees
-are read-only; output is published under `ux0:rePatch/PCSE00789/`.
+are read-only; the **Build** action publishes resources to `ux0:rePatch/PCSE00789/`
+and also installs the bundled `missionorder.self` + `self_auth.bin` override
+there when present.
 
 On Vita3K / a combined decrypted tree, the editor falls back to
 `ux0:app/PCSE00789` read-only, and external audio paths use `data_*` there.
@@ -31,9 +35,17 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 - Browser: D-pad or left stick selects, **L/R** switches All / Base /
   Expansion / Custom tabs, **Left/Right** filters rank (ALL, 1..15),
-  **Cross** opens the mission editor, **Triangle** creates a clone with a free
-  congruent ID, **Square** opens the 3-language briefing, **Start** builds all
+  **Cross** opens the mission editor, **Triangle** creates a custom clone,
+  **Square** opens the 3-language briefing, **Select** (or Start) builds all
   saved drafts, **Circle** exits.
+- v00.04 fixes the crash when opening enemies/spawns/build (the 207 KiB
+  encounter and 49 KiB enemy parser structs were stack-allocated on Vita's
+  small main stack; they are now heap-allocated and the main thread stack is
+  raised to 1 MiB), fixes uninitialized encounter cleanup, fixes clone drafts
+  resolving the donor module when opening enemies/spawns, fixes rank display
+  and filtering being off by one, and fixes the browser button mapping
+  (Triangle = clone, Select/Start = build). Build also updates the Result
+  module's copied `mission.kst` lookup tables alongside `default_db.res`.
 - Map previews use all 30 linear 384x96 wallpapers from
   `Base_Mission_Wallpaper.gxt`, mapped to fields with the decompiled
   `get_mission_graph_index` switch.
@@ -110,8 +122,8 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.03.vpk`, `data/*`, `patches/PCSE00789/01.01/*`, and this
-README.
+`GE2RBMission-00.04.vpk`, `data/*` (including `missionorder.self` and
+`self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
 

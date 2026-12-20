@@ -43,6 +43,11 @@ def main(root):
         assert slot_entry.label == '562_Park_Custom01.res'
         assert tables[0].mission(30562)['title'] == 'Cloned Whetstone'
         assert tables[1].mission(30562)['title'] == 'Clone de Whetstone'
+        result_tables = [Kst(g.result.read_entry(g.result.find(lang, 2, 'mission.kst')), 312)
+                         for lang in range(3)]
+        assert [len(t.rows) for t in result_tables] == [956, 956, 956]
+        assert result_tables[0].mission(30562)['title'] == 'Cloned Whetstone'
+        assert result_tables[1].mission(30562)['title'] == 'Clone de Whetstone'
 
         donor = g.mission_module(562)
         clone = g.mission_module(30562)

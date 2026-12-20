@@ -555,16 +555,19 @@ static bool append_patch(FILE *out, uint64_t *pos, const uint8_t *data, size_t s
 }
 static bool copy_stream(FILE *src, FILE *dst, uint64_t *bytes)
 {
-    uint8_t buf[65536];
-    if (fseeko(src, 0, SEEK_SET)) return false;
+    uint8_t *buf = malloc(65536);
+    if (!buf) return false;
+    if (fseeko(src, 0, SEEK_SET)) { free(buf); return false; }
     uint64_t total = 0;
     for (;;) {
-        size_t n = fread(buf, 1, sizeof(buf), src);
+        size_t n = fread(buf, 1, 65536, src);
         if (!n) break;
-        if (fwrite(buf, 1, n, dst) != n) return false;
+        if (fwrite(buf, 1, n, dst) != n) { free(buf); return false; }
         total += n;
     }
-    if (ferror(src)) return false;
+    bool ok = !ferror(src);
+    free(buf);
+    if (!ok) return false;
     *bytes = total;
     return true;
 }
@@ -685,13 +688,15 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
     unsigned unused_count = 0;
     uint16_t clone_refs[RB_MAX_EDITS];
     Buf game = {0};
+    RbEncounter *enc_work = NULL;
     char err[200] = "";
 
     memset(clone_refs, 0xFF, sizeof(clone_refs));
     clones = calloc(RB_MAX_EDITS, sizeof(*clones));
     stocks = calloc(RB_MAX_EDITS, sizeof(*stocks));
     unused = calloc(2048, sizeof(*unused));
-    if (!clones || !stocks || !unused) {
+    enc_work = calloc(1, sizeof(*enc_work));
+    if (!clones || !stocks || !unused || !enc_work) {
         snprintf(message, message_cap, "Out of memory");
         goto done;
     }
@@ -845,30 +850,44 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
     }
     if (fseeko(patch_out, (off_t)append_pos, SEEK_SET)) { snprintf(message, message_cap, "Seek failed."); goto done; }
 
-    /* 1. Rebuild the three mission.kst locales and the default_db.res envelope. */
+    /* 1. Rebuild the three mission.kst locales, update the default_db.res and
+     * god_g998_Result.res mission.kst lookup copies, and link both envelopes. */
     if (kst_changed) {
         uint8_t *new_kst[RB_LOCALES] = {0};
         size_t new_sizes[RB_LOCALES] = {0};
+        uint8_t *blobs[RB_LOCALES] = {0};
+        size_t blob_lens[RB_LOCALES] = {0};
         if (!rb_kst_build(docs, edits, edit_count, clone_refs, new_kst, new_sizes, err, sizeof(err))) {
             snprintf(message, message_cap, "KST build failed: %s", err); goto done;
         }
-        Buf db = {0};
-        if (!buf_append(&db, g->db_buf, g->db_size)) { rb_kst_free_outputs(new_kst); snprintf(message, message_cap, "Out of memory"); goto done; }
         bool db_ok = true;
         for (int l = 0; l < RB_LOCALES && db_ok; ++l) {
-            size_t blob_len = 0;
-            uint8_t *blob = rb_blz4_encode(new_kst[l], new_sizes[l], &blob_len);
-            if (!blob) { db_ok = false; break; }
-            if (!buf_pad(&db, 16)) db_ok = false;
-            uint32_t new_at = (uint32_t)db.size;
-            if (db_ok && !buf_append(&db, blob, blob_len)) db_ok = false;
-            free(blob);
-            RbEntry e;
-            if (db_ok && !rb_res_find(&g->db_res, (uint32_t)l, 2, "mission.kst", &e)) db_ok = false;
-            if (db_ok) rb_res_patch(db.data, &e, new_at, (uint32_t)blob_len, (uint32_t)new_sizes[l]);
+            blobs[l] = rb_blz4_encode(new_kst[l], new_sizes[l], &blob_lens[l]);
+            if (!blobs[l] || !blob_lens[l]) db_ok = false;
         }
         rb_kst_free_outputs(new_kst);
-        if (!db_ok) { free(db.data); snprintf(message, message_cap, "Cannot encode rebuilt mission.kst"); goto done; }
+        if (!db_ok) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot encode rebuilt mission.kst"); goto done;
+        }
+        Buf db = {0};
+        if (!buf_append(&db, g->db_buf, g->db_size)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        for (int l = 0; l < RB_LOCALES && db_ok; ++l) {
+            if (!buf_pad(&db, 16)) { db_ok = false; break; }
+            uint32_t new_at = (uint32_t)db.size;
+            if (!buf_append(&db, blobs[l], blob_lens[l])) { db_ok = false; break; }
+            RbEntry e;
+            if (!rb_res_find(&g->db_res, (uint32_t)l, 2, "mission.kst", &e)) { db_ok = false; break; }
+            rb_res_patch(db.data, &e, new_at, (uint32_t)blob_lens[l], (uint32_t)new_sizes[l]);
+        }
+        if (!db_ok) {
+            free(db.data);
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot rebuild default_db.res mission.kst"); goto done;
+        }
         new_db = db.data;
         size_t new_db_size = db.size;
         uint32_t block_db = 0;
@@ -876,40 +895,100 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
             base_copy = malloc(g->base_size); if (base_copy) memcpy(base_copy, g->base_buf, g->base_size);
         }
         if (!base_copy || !append_patch(patch_out, &append_pos, new_db, new_db_size, &block_db)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
             snprintf(message, message_cap, "Cannot append default_db.res to patch.rdp"); goto done;
         }
         if (!rb_res_patch_all(base_copy, &g->base_res, 4, "default_db.res",
                               (6u << 28) | block_db, (uint32_t)new_db_size, (uint32_t)new_db_size)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
             snprintf(message, message_cap, "Cannot relink default_db.res"); goto done;
         }
         base_changed = true;
         free(new_db); new_db = NULL;
+
+        /* Result module keeps an identical localized mission.kst used by the
+         * result/reward screens; keep all clone rows and text edits in sync. */
+        RbEntry res_entry;
+        if (!rb_res_find(&g->game_res, 0, 0, "god_g998_Result.res", &res_entry)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "god_g998_Result.res missing from god_game.res"); goto done;
+        }
+        size_t result_size = 0;
+        uint8_t *result_orig = read_entry_bytes(g, &res_entry, &result_size);
+        if (!result_orig) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot read god_g998_Result.res"); goto done;
+        }
+        Buf result = {0};
+        if (!buf_append(&result, result_orig, result_size)) {
+            free(result_orig);
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        free(result_orig);
+        RbRes result_res;
+        if (!rb_res_parse(result.data, result.size, &result_res)) {
+            free(result.data);
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Invalid god_g998_Result.res Pres header"); goto done;
+        }
+        RbEntry result_entries[RB_LOCALES];
+        memset(result_entries, 0, sizeof(result_entries));
+        bool result_ok = true;
+        for (int l = 0; l < RB_LOCALES; ++l) {
+            if (!rb_res_find(&result_res, (uint32_t)l, 2, "mission.kst", &result_entries[l])) {
+                result_ok = false; break;
+            }
+        }
+        for (int l = 0; l < RB_LOCALES && result_ok; ++l) {
+            if (!buf_pad(&result, 16)) { result_ok = false; break; }
+            uint32_t new_at = (uint32_t)result.size;
+            if (!buf_append(&result, blobs[l], blob_lens[l])) { result_ok = false; break; }
+            rb_res_patch(result.data, &result_entries[l], new_at, (uint32_t)blob_lens[l], (uint32_t)new_sizes[l]);
+        }
+        for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+        if (!result_ok) {
+            free(result.data);
+            snprintf(message, message_cap, "Cannot rebuild god_g998_Result.res mission.kst"); goto done;
+        }
+        uint32_t block_result = 0;
+        if (!append_patch(patch_out, &append_pos, result.data, result.size, &block_result)) {
+            free(result.data); snprintf(message, message_cap, "Cannot append god_g998_Result.res"); goto done;
+        }
+        if (!ensure_game_buf(&game, g)) {
+            free(result.data); snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        if (!rb_res_patch_all(game.data, &g->game_res, 0, "god_g998_Result.res",
+                              (6u << 28) | block_result, (uint32_t)result.size, (uint32_t)result.size)) {
+            free(result.data); snprintf(message, message_cap, "Cannot relink god_g998_Result.res"); goto done;
+        }
+        game_changed = true;
+        free(result.data);
     }
 
     /* 2a. Build isolated custom module archives for clones with new identifiers. */
     for (unsigned ci = 0; ci < clone_count; ++ci) {
-        RbEncounter enc;
         const RbEdit *ed = &edits[clones[ci].edit_index];
         if (!encounter_load_slot(g, clones[ci].donor_slot, ed->donor ? ed->donor : ed->id,
-                                 &enc, err, sizeof(err))) {
+                                 enc_work, err, sizeof(err))) {
             snprintf(message, message_cap, "%s", err); goto done;
         }
         Buf mod = {0};
-        if (!buf_append(&mod, enc.module_buf, enc.module_size)) {
-            rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done;
+        if (!buf_append(&mod, enc_work->module_buf, enc_work->module_size)) {
+            rb_game_encounter_free(enc_work); snprintf(message, message_cap, "Out of memory"); goto done;
         }
         unsigned member = clones[ci].edit_index;
         bool changed = false;
-        if (!module_apply_edits(&enc, &mod, edits, &member, 1, err, sizeof(err), &changed)) {
-            free(mod.data); rb_game_encounter_free(&enc);
+        if (!module_apply_edits(enc_work, &mod, edits, &member, 1, err, sizeof(err), &changed)) {
+            free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "%s", err); goto done;
         }
-        if (!rb_res_rewrite_names(mod.data, &enc.res, clones[ci].old_ident,
+        if (!rb_res_rewrite_names(mod.data, &enc_work->res, clones[ci].old_ident,
                                   clones[ci].new_ident, err, sizeof(err))) {
-            free(mod.data); rb_game_encounter_free(&enc);
+            free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "%s", err); goto done;
         }
-        rb_game_encounter_free(&enc);
+        rb_game_encounter_free(enc_work);
         uint32_t block_mod = 0;
         if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
             free(mod.data); snprintf(message, message_cap, "Cannot append custom module archive"); goto done;
@@ -931,21 +1010,20 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
 
     /* 2b. Rebuild module archives for stock mission enemy/encounter edits. */
     for (unsigned si = 0; si < stock_count; ++si) {
-        RbEncounter enc;
-        if (!encounter_load_slot(g, stocks[si].slot, 0, &enc, err, sizeof(err))) {
+        if (!encounter_load_slot(g, stocks[si].slot, 0, enc_work, err, sizeof(err))) {
             snprintf(message, message_cap, "%s", err); goto done;
         }
         Buf mod = {0};
-        if (!buf_append(&mod, enc.module_buf, enc.module_size)) {
-            rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done;
+        if (!buf_append(&mod, enc_work->module_buf, enc_work->module_size)) {
+            rb_game_encounter_free(enc_work); snprintf(message, message_cap, "Out of memory"); goto done;
         }
         bool changed = false;
-        if (!module_apply_edits(&enc, &mod, edits, stocks[si].members, stocks[si].member_count,
+        if (!module_apply_edits(enc_work, &mod, edits, stocks[si].members, stocks[si].member_count,
                                 err, sizeof(err), &changed)) {
-            free(mod.data); rb_game_encounter_free(&enc);
+            free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "%s", err); goto done;
         }
-        rb_game_encounter_free(&enc);
+        rb_game_encounter_free(enc_work);
         if (!changed) { free(mod.data); continue; }
         uint32_t block_mod = 0;
         if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
@@ -1100,6 +1178,7 @@ done:
     if (docs_loaded)
         for (int l = 0; l < RB_LOCALES; ++l) free(orig_kst_data[l]);
     free(module_table); free(module_words); free(clones); free(stocks); free(unused);
+    if (enc_work) free(enc_work);
     free(game.data);
     free(base_copy); free(menu_copy); free(sys_copy);
     free(new_db);

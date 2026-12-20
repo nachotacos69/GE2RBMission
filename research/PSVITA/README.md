@@ -190,3 +190,28 @@ patch chain, blz4 exact roundtrip/MD5, 955-row 312-byte KST localization, and
 - Host validation: `tests/host_rb_test.c` + `tests/host_validate.py` verify
   independent donor/clone modules, clone-only HP/display/quest overrides,
   Custom Missions labels in 3 locales, and preserved field assets.
+
+## Mission Order types and sample validation (build 00.04)
+
+- Mission Order `Type` is KST row byte `+4`: 0 Standard Mission, 1 Hard
+  Mission, 2 Extras, 3 Special, 4 GE2RB Missions, 5 Special Missions.
+  `Category` is KST row `+0xf0` (1..15): Standard/Hard/Special/Special
+  Missions use difficulty labels `source_code_text` 1070..1084; Extras uses
+  special rank names 1090..1104; GE2RB Missions uses 1110..1114. Clone rows
+  are type 2 / category 7 ("Category 6" placeholder row 1096 patched to
+  Custom Missions).
+- Scanned all 735 stock mission modules / 10,290 TR2 tables: all parse, max
+  columns 73 (`en_base`), max rows 463 (`virtual_motion`). `en_base` rows max
+  9, so the 12-row editor cap covers every stock mission. Sample missions
+  across all 6 types (560, 562, 20853, 20857, 20821, 21147, 21235, 21249,
+  31276) are covered by read-only tests.
+- `god_g998_Result.res` carries an identical 3-locale `mission.kst` copy used
+  by result/reward lookup. Build 00.04 updates both `default_db.res` and
+  `god_g998_Result.res` copies and relinks the Result module into god_game.
+- Crash dump audit (build 00.03): 207 KiB `RbEncounter`, 49 KiB `RbEnemies`
+  and 64 KiB `copy_stream` buffer were stack-allocated on Vita's main stack,
+  causing psp2core dumps on Enemies/Spawns/Build. They are now heap-allocated
+  (or dynamically sized), `RbTr2` column type storage was shrunk to 16 bytes,
+  and `sceUserMainThreadStackSize` is set to 1 MiB. UI fixes: Triangle now
+  clones, Select/Start builds, clone drafts load the donor module in enemy/
+  spawn screens, and rank labels/filter no longer have an off-by-one error.

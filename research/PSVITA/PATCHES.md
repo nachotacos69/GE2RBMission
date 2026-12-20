@@ -105,3 +105,15 @@ editing of arbitrary chain phases is not yet exposed). The guard patch above
 only stabilizes Mission Order's empty category handling.
 
 Runtime boot on physical Vita / Vita3K remains unverified.
+
+
+## Mission Order category mapping (clarified)
+
+Mission Order type is KST row byte +4: 0 Standard, 1 Hard, 2 Extras, 3
+Special, 4 GE2RB Missions, 5 Special Missions. Rank/category is row +0xf0:
+Standard/Hard/Special/Special Missions show Difficulty 1..15 labels
+(source_code_text 1070..1084); Extras shows special rank labels 1090..1104;
+GE2RB Missions shows special pack labels 1110..1114. Custom clones use type 2
+(Extras) and category value 7 (label index 6 -> source_code_text 1096,
+"Category 6", patched to Custom Missions); category 6 between stock Extras
+1..5 and custom 7 is the empty-bucket case covered by the missionorder guard.

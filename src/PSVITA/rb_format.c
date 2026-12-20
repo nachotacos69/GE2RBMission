@@ -728,7 +728,7 @@ bool rb_tr2_parse(uint8_t *data, size_t size, RbTr2 *out)
         while (key_len < 47 && data[pos + key_len]) ++key_len;
         memcpy(out->col[i].name, data + pos, key_len); out->col[i].name[key_len] = 0;
         uint32_t tpos = pos + 64, tlen = 0;
-        while (tlen < 47 && data[tpos + tlen]) ++tlen;
+        while (tlen < sizeof(out->col[i].type) - 1 && data[tpos + tlen]) ++tlen;
         memcpy(out->col[i].type, data + tpos, tlen); out->col[i].type[tlen] = 0;
         out->col[i].pos = pos; out->col[i].flags = flags;
         out->col[i].width = type_width(out->col[i].type);
