@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.12"
+#define BUILD_VERSION "00.13"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -1022,6 +1022,9 @@ static bool reload_encounter(RbEncounter *enc, uint16_t mission_id, const RbEdit
                              char *err, size_t errcap)
 {
     rb_game_encounter_free(enc);
+    /* Opening screens such as BGM can be the first game-data access; open the
+     * installed resource chain and mission.kst before looking up a module. */
+    if (!ensure_game(err, errcap)) return false;
     if (!rb_game_encounter_load(&game, mission_id, enc, err, errcap)) return false;
     rb_game_encounter_apply_view(enc, edit);
     return true;

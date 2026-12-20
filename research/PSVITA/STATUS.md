@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.12 continuation session)
+Updated: 2026-12-20 (build 00.13 continuation session)
 
 ## Resume here
 
@@ -409,3 +409,26 @@ Updated: 2026-12-20 (build 00.12 continuation session)
   verify sanitized KST NPC array/BGM/Parameter values, verify Title/Demo/
   viewer/Result and Title/default_db KST copies all include custom rows, and
   keep survival/reward/icon/field checks passing. `make` publishes 00.12.
+
+
+## 2026-12-20 editor build 00.13 — fix Title preload compression loop and cold BGM open
+
+- Vita3K log `god_m001_Title` loop:
+  `resfileReadCompressedFile/blockzipUncompress error` on `god_m001_Title.res`
+  was caused by appending new inline KST blobs to a **master-linked patch
+  Pres envelope** and patching selector-C offsets beyond `data_start`. Those
+  offsets resolve through the package master envelope in the real loader (even
+  when `span` grows), so the game read unrelated master bytes and looped on
+  blockzip failure. All preloaded KST copies (`Title`, `Demo`,
+  `mission_viewer`, `Result`) now reference standalone locale blobs appended
+  as selector-6 `patch.rdp` blocks; the child patch envelopes stay original
+  size/directory-only, and Title's `default_db.res` reference points at the
+  rebuilt default_db block. Host validation asserts selector-6 entries with
+  `units < expanded`.
+- Cold-start BGM editor failure ("cannot preview/edit BGM unless build has
+  run"): `open_bgm_screen` called `reload_encounter` without opening the game
+  resource chain, so `mission.kst` was not loaded on first access. `reload_encounter`
+  now calls `ensure_game` automatically; BGM preview works without a prior
+  build/enemy-db load.
+- Verified host build + `tests/host_validate.py`, `tests/test_ge2rb_formats.py`,
+  `make` publishing 00.13.

@@ -2796,7 +2796,7 @@ static bool ensure_game_buf(Buf *game, RbGame *g)
  * missions fail to boot or the game falls back to a previously loaded
  * mission). */
 static bool patch_preloaded_kst_copy(RbGame *g, const RbRes *parent, const char *label,
-                                     uint8_t *const blobs[RB_LOCALES],
+                                     const uint32_t kst_blocks[RB_LOCALES],
                                      const size_t blob_lens[RB_LOCALES],
                                      const size_t new_sizes[RB_LOCALES],
                                      bool repoint_default_db, uint32_t block_db,
@@ -2833,22 +2833,17 @@ static bool patch_preloaded_kst_copy(RbGame *g, const RbRes *parent, const char 
             return false;
         }
     }
+    /* Patch-envelope resources (Title, Demo, Result) carry a master link and
+     * selector-C offsets resolve through that master, so appended inline data
+     * would be read from the wrong place (blockzip error).  Point the KST
+     * entries at dedicated patch.rdp blocks instead. */
     for (uint32_t l = 0; l < tables; ++l) {
         uint32_t lang = cr.shared ? 0 : l;
-        if (!buf_pad(&b, 16)) { free(b.data); snprintf(error, error_cap, "Out of memory"); return false; }
-        uint32_t at = (uint32_t)b.size;
-        if (!buf_append(&b, blobs[lang], blob_lens[lang])) {
-            free(b.data); snprintf(error, error_cap, "Out of memory"); return false;
-        }
-        rb_res_patch(b.data, &entries[l], at, (uint32_t)blob_lens[lang], (uint32_t)new_sizes[lang]);
+        rb_res_patch(b.data, &entries[l], (6u << 28) | kst_blocks[lang],
+                     (uint32_t)blob_lens[lang], (uint32_t)new_sizes[lang]);
     }
     if (repoint_default_db) {
-        RbRes cr2;
-        if (!rb_res_parse(b.data, b.size, &cr2)) {
-            free(b.data); snprintf(error, error_cap, "Invalid %s Pres header after append", label);
-            return false;
-        }
-        if (!rb_res_patch_all(b.data, &cr2, 4, "default_db.res",
+        if (!rb_res_patch_all(b.data, &cr, 4, "default_db.res",
                               (6u << 28) | block_db, (uint32_t)new_db_size, (uint32_t)new_db_size)) {
             free(b.data); snprintf(error, error_cap, "%s default_db.res reference missing", label);
             return false;
@@ -2857,7 +2852,6 @@ static bool patch_preloaded_kst_copy(RbGame *g, const RbRes *parent, const char 
     *out_data = b.data; *out_size = b.size;
     return true;
 }
-
 static bool label_identifier(const char *label, char *out, size_t cap)
 {
     size_t n = strlen(label);
@@ -3848,6 +3842,16 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         base_changed = true;
         free(new_db); new_db = NULL;
 
+        /* Dedicated patch.rdp blocks for all preloaded/inline mission.kst
+         * copies; selector-6 entries read these directly and decompress blz4. */
+        uint32_t kst_blocks[RB_LOCALES] = {0};
+        for (int l = 0; l < RB_LOCALES; ++l) {
+            if (!append_patch(patch_out, &append_pos, blobs[l], blob_lens[l], &kst_blocks[l])) {
+                for (int ll = 0; ll < RB_LOCALES; ++ll) free(blobs[ll]);
+                snprintf(message, message_cap, "Cannot append mission.kst locale %d", l); goto done;
+            }
+        }
+
         /* Result module keeps an identical localized mission.kst used by the
          * result/reward screens; keep all clone rows and text edits in sync. */
         RbEntry res_entry;
@@ -3883,10 +3887,8 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             }
         }
         for (int l = 0; l < RB_LOCALES && result_ok; ++l) {
-            if (!buf_pad(&result, 16)) { result_ok = false; break; }
-            uint32_t new_at = (uint32_t)result.size;
-            if (!buf_append(&result, blobs[l], blob_lens[l])) { result_ok = false; break; }
-            rb_res_patch(result.data, &result_entries[l], new_at, (uint32_t)blob_lens[l], (uint32_t)new_sizes[l]);
+            rb_res_patch(result.data, &result_entries[l], (6u << 28) | kst_blocks[l],
+                         (uint32_t)blob_lens[l], (uint32_t)new_sizes[l]);
         }
         if (!result_ok) {
             free(result.data);
@@ -3900,7 +3902,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
          * mission viewer so every database lookup sees custom rows. */
         uint8_t *child = NULL; size_t child_size = 0; uint32_t child_block = 0;
         if (!patch_preloaded_kst_copy(g, &g->menu_res, "god_m001_Title.res",
-                                      blobs, blob_lens, new_sizes, true, block_db, new_db_size,
+                                      kst_blocks, blob_lens, new_sizes, true, block_db, new_db_size,
                                       &child, &child_size, err, sizeof(err))) {
             for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
             snprintf(message, message_cap, "Cannot rebuild god_m001_Title.res mission.kst: %s", err);
@@ -3932,7 +3934,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         for (unsigned ci = 0; ci < sizeof(cached_children) / sizeof(cached_children[0]); ++ci) {
             child = NULL; child_size = 0; child_block = 0;
             if (!patch_preloaded_kst_copy(g, &g->game_res, cached_children[ci],
-                                          blobs, blob_lens, new_sizes, false, 0, 0,
+                                          kst_blocks, blob_lens, new_sizes, false, 0, 0,
                                           &child, &child_size, err, sizeof(err))) {
                 for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
                 snprintf(message, message_cap, "Cannot rebuild %s mission.kst: %s",

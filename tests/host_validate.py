@@ -80,6 +80,12 @@ def main(root):
                                  ('god_gx000_mission_viewer.res', g.game),
                                  ('god_g998_Result.res', g.game)):
             child = parent.child(parent.find(0, 0, resource))
+            for lang in range(3):
+                me = child.find(lang, 2, 'mission.kst')
+                # Master-linked patch envelopes must reference dedicated patch
+                # blocks, never appended inline offsets resolved through master.
+                assert me.location >> 28 == 6, (resource, lang, hex(me.location))
+                assert me.units < me.expanded
             kt = Kst(child.read_entry(child.find(0, 2, 'mission.kst')), 312)
             assert len(kt.rows) == 957 and 31300 in kt.rows, resource
         result_tables = [Kst(g.result.read_entry(g.result.find(lang, 2, 'mission.kst')), 312)
