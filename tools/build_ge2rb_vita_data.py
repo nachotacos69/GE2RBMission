@@ -2,7 +2,7 @@
 """Build compact read-only runtime data for the GE2RB Vita Mission Editor.
 
 Only bounded reads are performed against the installed PCSE00789 tree. Outputs:
-  catalog.vcat   - 955 missions with all 3 stored locales, icons and map field
+  catalog.vcat   - 955 missions with 3 locales, icons, map, and survival chain fields
   maps.vmap      - 30 linear 384x96 P8 wallpapers + field->picture map
   resources.vdb  - 307 external nus3bank BGM entries + 49 mission_bgm sets
   controls.vbtn  - six Trg_ button textures
@@ -75,7 +75,7 @@ def build_catalog(game, output):
     ids = sorted(ident for ident, row in tables[0].rows.items()
                  if not (ident >= 30000 and custom_clone_row(row)))
     base_record = 32
-    record_size = 204
+    record_size = 220
     for ident in ids:
         row0 = tables[0].rows[ident]
         time = int.from_bytes(row0[2:4], 'little')
@@ -90,6 +90,9 @@ def build_catalog(game, output):
         picture = FIELD_PICTURES[field] if field < len(FIELD_PICTURES) else -1
         raw_category = int.from_bytes(row0[0xf0:0xf2], 'little')
         category = raw_category if 1 <= raw_category <= 15 else 0
+        chain_count = min(7, int.from_bytes(row0[0x110:0x112], 'little'))
+        survival_flag = row0[0x112]
+        chain = list(struct.unpack_from('<7H', row0, 0x102))
         offs = [0] * 15
         for lang in range(3):
             row = tables[lang].rows[ident]
@@ -98,14 +101,15 @@ def build_catalog(game, output):
                 raw = truncate_utf8(text, cap)
                 offs[lang * 5 + k] = base_record + record_size * len(ids) + len(pool)
                 pool.extend(raw + b'\0')
-        rec = struct.pack('<HHHHBBBBhBB64H', ident, time, order, ident % 10000,
-                          typ, variant, rank, field, picture, n_icons, category, *icons)
+        rec = struct.pack('<HHHHBBBBhBB64H7HBB', ident, time, order, ident % 10000,
+                          typ, variant, rank, field, picture, n_icons, category,
+                          *icons, *chain, chain_count, survival_flag)
         rec += struct.pack('<15I', *offs)
         if len(rec) != record_size:
             raise AssertionError(len(rec))
         records += rec
     payload = bytes(records + pool)
-    header = struct.pack('<8s6I', b'GE2RBC02', 2, len(ids), 3, record_size, len(payload), fnv(payload))
+    header = struct.pack('<8s6I', b'GE2RBC03', 3, len(ids), 3, record_size, len(payload), fnv(payload))
     content = header + payload
     output.parent.mkdir(parents=True, exist_ok=True)
     if not output.exists() or output.read_bytes() != content:

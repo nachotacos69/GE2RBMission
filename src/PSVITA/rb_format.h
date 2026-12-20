@@ -105,6 +105,11 @@ typedef struct {
     uint8_t enemy_icon_count;/* 1..5 selected icon frames */
     uint8_t enemy_icon_pad[2];
     uint8_t enemy_icons[5];  /* AvatarCard_Aragami frames 0..96 */
+    uint8_t survival_dirty;  /* apply survival chain root fields +0x102/+0x110/+0x112 */
+    uint8_t survival_count;  /* 0..7 phases after phase 1 (root is phase 1) */
+    uint8_t survival_flag;   /* root flag byte at +0x112 (1 for new chains) */
+    uint8_t survival_pad;
+    uint16_t survival_phases[7]; /* phase 2..N mission IDs in selection order */
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)

@@ -9,6 +9,9 @@ typedef struct {
     int16_t picture;
     uint8_t icon_count;
     uint16_t icons[RB_MAX_ICONS];
+    uint16_t chain[7];       /* survival phases 2..N (phase 1 is the root) */
+    uint8_t chain_count;
+    uint8_t survival_flag;
     const char *str[RB_LOCALES][RB_STR_FIELDS];
 } RcMission;
 

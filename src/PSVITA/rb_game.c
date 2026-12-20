@@ -1702,6 +1702,16 @@ static FieldPoint *field_cache_point(FieldCache *c, unsigned ident)
     return NULL;
 }
 
+static FieldPoint *field_cache_any_point(FieldCache *c)
+{
+    FieldPoint *first = NULL;
+    for (unsigned i = 0; i < c->point_count; ++i) {
+        if (c->points[i].ident != 0) return &c->points[i];
+        if (!first) first = &c->points[i];
+    }
+    return first;
+}
+
 static bool cache_field_assets(RbGame *g, uint32_t field, FieldCache **out,
                                char *error, size_t error_cap)
 {
@@ -1769,7 +1779,7 @@ static bool cache_field_assets(RbGame *g, uint32_t field, FieldCache **out,
                     snprintf(c->routes[ri].name, sizeof(c->routes[ri].name), "%.31s", rlabel);
                 }
                 unsigned ident = model_profile_ident(label);
-                if (ident && !field_cache_point(c, ident) && c->point_count < 32) {
+                if (!field_cache_point(c, ident) && c->point_count < 32) {
                     uint8_t *pa = NULL, *pb = NULL; size_t alen = 0, blen = 0;
                     RbEntry ea, eb;
                     if (rb_res_get_entry(&mr, 0, 2, points[0], &ea) &&
@@ -1854,13 +1864,23 @@ static bool adapt_model_to_field(RbGame *g, uint8_t **payload, size_t *psize,
     }
     unsigned route_idx[2];
     for (int i = 0; i < (int)paths; ++i) {
-        route_idx[i] = (unsigned)(!strcmp(route_names[i], "Common.fpth") ? 0 :
-                                  !strcmp(route_names[i], "Zako.fpth") ? 1 :
-                                  !strcmp(route_names[i], "Boss.fpth") ? 2 : 3);
+        unsigned want = (unsigned)(!strcmp(route_names[i], "Common.fpth") ? 0 :
+                                   !strcmp(route_names[i], "Zako.fpth") ? 1 :
+                                   !strcmp(route_names[i], "Boss.fpth") ? 2 : 3);
+        /* The game accepts any valid field route resource for an imported
+         * enemy, even when the donor profile named a different *.fpth (e.g.
+         * donor Boss.fpth into a field that only ships Zako.fpth/Common.fpth).
+         * Prefer the profile-named route, then fall back to any route the
+         * destination field actually provides. */
+        if (!field_cache_route(cache, (int)want)) {
+            for (unsigned cand = 0; cand < 4; ++cand)
+                if (field_cache_route(cache, (int)cand)) { want = cand; break; }
+        }
+        route_idx[i] = want;
         if (!field_cache_route(cache, (int)route_idx[i])) {
             free(path); free(points);
-            snprintf(error, error_cap, "Destination field %u lacks enemy route %s",
-                     target_field, route_names[i]);
+            snprintf(error, error_cap, "Destination field %u has no usable enemy route resource",
+                     target_field);
             return false;
         }
     }
@@ -1885,10 +1905,11 @@ static bool adapt_model_to_field(RbGame *g, uint8_t **payload, size_t *psize,
     FieldPoint *fp = NULL;
     for (unsigned i = 0; i < 4 && !fp; ++i)
         if (candidates[i]) fp = field_cache_point(cache, candidates[i]);
+    if (!fp) fp = field_cache_any_point(cache);
     if (!fp) {
         free(path); free(points);
-        snprintf(error, error_cap, "Destination field %u has no patrol/feeding list for enemy profile %u",
-                 target_field, ident);
+        snprintf(error, error_cap, "Destination field %u has no usable patrol/feeding list",
+                 target_field);
         return false;
     }
     Buf mb = {0};
@@ -3391,7 +3412,8 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
     bool kst_changed = false;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (edits[i].is_clone || edits[i].kst_dirty || edits[i].lsd_dirty ||
-            edits[i].reward_dirty || edits[i].icon_dirty || edits[i].enemy_icon_dirty) kst_changed = true;
+            edits[i].reward_dirty || edits[i].icon_dirty || edits[i].enemy_icon_dirty ||
+            edits[i].survival_dirty) kst_changed = true;
     }
     if (!kst_changed && !edit_count) {
         snprintf(message, message_cap, "No saved changes to build.");

@@ -47,7 +47,7 @@ int main(void)
         lsd_initial[0] != 10192 || lsd_initial[1] != 10190) {
         printf("lsd mission lookup mismatch %u %u\n", lsd_initial[0], lsd_initial[1]); return 1;
     }
-    RbEdit edits[3]; memset(edits, 0, sizeof(edits));
+    RbEdit edits[4]; memset(edits, 0, sizeof(edits));
     RbEdit *e = &edits[0];
     e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
     copy_mission_strings(k, 562, e);
@@ -134,8 +134,14 @@ int main(void)
     }
     rb_game_encounter_free(pv); free(pv);
 
+    /* Survival mission creation: current mission 567 is phase 1, 568/569 follow. */
+    RbEdit *sv = &edits[3];
+    sv->id = 567; sv->kst_dirty = 1; sv->survival_dirty = 1; sv->survival_count = 2;
+    sv->survival_flag = 1; sv->survival_phases[0] = 568; sv->survival_phases[1] = 569;
+    copy_mission_strings(k, 567, sv);
+
     char msg[256] = "";
-    bool ok = rb_game_build(&g, edits, 3, msg, sizeof(msg));
+    bool ok = rb_game_build(&g, edits, 4, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);
     for (int l = 0; l < RB_LOCALES; ++l) free(kdata[l]);
     rb_game_close(&g);

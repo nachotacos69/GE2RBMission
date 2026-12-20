@@ -170,6 +170,19 @@ def main(root):
         icon_count = struct.unpack_from('<H', tables[0].data, icon_ptr)[0]
         assert icon_count == 3
         assert struct.unpack_from('<3H', tables[0].data, icon_ptr + 2) == (101, 202, 0x0304)
+        # Survival mission chain: root 567 phase 1 -> 568, 569 hidden phases.
+        root_sv = tables[0].rows[567]
+        assert struct.unpack_from('<2H', root_sv, 0x102) == (568, 569)
+        assert struct.unpack_from('<7H', root_sv, 0x102)[2:] == (0, 0, 0, 0, 0)
+        assert struct.unpack_from('<H', root_sv, 0x110)[0] == 2
+        assert struct.unpack_from('<H', root_sv, 0x112)[0] == 1
+        for pid in (568, 569):
+            pr = tables[0].rows[pid]
+            assert struct.unpack_from('<H', pr, 0xf0)[0] == 254  # 256 - root category 2
+            assert struct.unpack_from('<H', pr, 0x110)[0] == 0
+            assert struct.unpack_from('<H', pr, 0x112)[0] == 1
+            assert not any(pr[0x102:0x110])
+            assert result_tables[0].rows[pid][0xf0:0xf2] == pr[0xf0:0xf2]
         # Real expected-enemy Aragami card list (+0xf8 count, +0xf9 frames).
         assert clone_row[0xf8] == 2
         assert clone_row[0xf9:0xfe] == bytes((12, 34, 0, 0, 0))

@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.10"
+#define BUILD_VERSION "00.11"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -94,7 +94,7 @@ static const char *const ge2rb_rank_names[4] = {
 
 enum { ED_TITLE, ED_DESC, ED_FIELDNAME, ED_OBJECTIVE, ED_CONTEXT,
        ED_TIME, ED_RANK, ED_FIELD, ED_ENEMIES, ED_SPAWNS, ED_LINKSUPPORT,
-       ED_REWARDS, ED_ICONS, ED_ENEMYDB, ED_AUDIO, ED_COUNT };
+       ED_REWARDS, ED_ICONS, ED_ENEMYDB, ED_AUDIO, ED_SURVIVAL, ED_COUNT };
 static unsigned editor_row;
 
 static uint32_t poll_pressed(void)
@@ -357,6 +357,49 @@ typedef struct {
     uint16_t icons[RB_MAX_ICONS];
 } RbEdit05;
 typedef char rb_edit05_size_check[(sizeof(RbEdit05) == 42756) ? 1 : -1];
+/* Format 06 added the expected-enemy Aragami card list. Keep its exact layout
+ * for transparent migration to format 07's survival chain fields. */
+typedef struct {
+    uint16_t id;
+    uint16_t donor;
+    uint8_t is_clone;
+    uint8_t kst_dirty;
+    uint8_t meta_dirty;
+    uint8_t enemy_dirty;
+    uint16_t time;
+    uint8_t type, variant, rank, field;
+    uint8_t enemy_count;
+    uint8_t override_count;
+    uint8_t reserved[2];
+    char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+    RbOverride overrides[RB_MAX_OVERRIDES];
+    RbClassOp class_ops[RB_MAX_CLASS_OPS];
+    uint8_t class_op_count;
+    uint8_t bgm_dirty;
+    uint16_t bgm[5];
+    uint8_t deleted_quests[256];
+    uint8_t lsd_dirty;
+    uint8_t lsd_custom[2];
+    uint8_t lsd_pad;
+    uint16_t lsd_device[2];
+    RbLsdDevice lsd[2];
+    uint8_t reward_dirty;
+    uint8_t reward_pad[3];
+    uint16_t reward_id[32];
+    uint8_t reward_weight[32];
+    uint8_t reward_qty[32];
+    uint8_t reward_extra[32];
+    uint8_t icon_dirty;
+    uint8_t icon_count;
+    uint8_t icon_pad[2];
+    uint16_t icons[RB_MAX_ICONS];
+    uint8_t enemy_icon_dirty;
+    uint8_t enemy_icon_count;
+    uint8_t enemy_icon_pad[2];
+    uint8_t enemy_icons[5];
+} RbEdit06;
+typedef char rb_edit06_size_check[(sizeof(RbEdit06) == 42768) ? 1 : -1];
 
 static void migrate_old_overrides(RbEdit *dst, const RbOverrideOld *src, unsigned count)
 {
@@ -388,7 +431,7 @@ static bool save_project(void)
     size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
     uint8_t *buf = calloc(1, total);
     if (!buf) return false;
-    memcpy(buf, "GE2RBD06", 8);
+    memcpy(buf, "GE2RBD07", 8);
     buf[8] = 1;
     buf[12] = (uint8_t)edit_count; buf[13] = (uint8_t)(edit_count >> 8);
     buf[14] = (uint8_t)(edit_count >> 16); buf[15] = (uint8_t)(edit_count >> 24);
@@ -411,14 +454,15 @@ static bool parse_project_file(const char *path, bool *migrated)
     bool format04 = !memcmp(hdr, "GE2RBD04", 8);
     bool format05 = !memcmp(hdr, "GE2RBD05", 8);
     bool format06 = !memcmp(hdr, "GE2RBD06", 8);
-    if (!format02 && !format03 && !format04 && !format05 && !format06) {
+    bool format07 = !memcmp(hdr, "GE2RBD07", 8);
+    if (!format02 && !format03 && !format04 && !format05 && !format06 && !format07) {
         log_warn("Project %s: unknown format %.8s", path, (const char *)hdr);
         fclose(f); return false;
     }
     unsigned declared = hdr[12] | (unsigned)hdr[13] << 8 | (unsigned)hdr[14] << 16 | (unsigned)hdr[15] << 24;
     if (declared > RB_MAX_EDITS) { fclose(f); log_warn("Project %s: too many drafts (%u)", path, declared); return false; }
-    size_t rec = format06 ? sizeof(RbEdit) : format05 ? sizeof(RbEdit05) : format04 ? sizeof(RbEdit04) :
-                 format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
+    size_t rec = format07 ? sizeof(RbEdit) : format06 ? sizeof(RbEdit06) : format05 ? sizeof(RbEdit05) :
+                 format04 ? sizeof(RbEdit04) : format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
     size_t available = sz > 16 ? (size_t)(sz - 16) / rec : 0;
     unsigned count = declared;
     if (available < count) {
@@ -427,8 +471,48 @@ static bool parse_project_file(const char *path, bool *migrated)
     }
     if (count > RB_MAX_EDITS) count = RB_MAX_EDITS;
     if (!count && declared) { fclose(f); log_warn("Project %s: no complete drafts", path); return false; }
-    if (format06) {
+    if (format07) {
         if (count && fread(edits, sizeof(RbEdit), count, f) != count) { fclose(f); return false; }
+    } else if (format06) {
+        RbEdit06 *old = calloc(count ? count : 1, sizeof(*old));
+        if (!old) { fclose(f); return false; }
+        if (count && fread(old, sizeof(RbEdit06), count, f) != count) { free(old); fclose(f); return false; }
+        for (unsigned i = 0; i < count; ++i) {
+            memset(&edits[i], 0, sizeof(edits[i]));
+            edits[i].id = old[i].id; edits[i].donor = old[i].donor;
+            edits[i].is_clone = old[i].is_clone; edits[i].kst_dirty = old[i].kst_dirty;
+            edits[i].meta_dirty = old[i].meta_dirty; edits[i].enemy_dirty = old[i].enemy_dirty;
+            edits[i].time = old[i].time;
+            edits[i].type = old[i].type; edits[i].variant = old[i].variant;
+            edits[i].rank = old[i].rank; edits[i].field = old[i].field;
+            edits[i].enemy_count = old[i].enemy_count; edits[i].override_count = old[i].override_count;
+            memcpy(edits[i].reserved, old[i].reserved, sizeof(edits[i].reserved));
+            memcpy(edits[i].str, old[i].str, sizeof(edits[i].str));
+            memcpy(edits[i].enemy, old[i].enemy, sizeof(edits[i].enemy));
+            memcpy(edits[i].overrides, old[i].overrides, sizeof(edits[i].overrides));
+            edits[i].class_op_count = old[i].class_op_count <= RB_MAX_CLASS_OPS ? old[i].class_op_count : 0;
+            memcpy(edits[i].class_ops, old[i].class_ops, edits[i].class_op_count * sizeof(RbClassOp));
+            edits[i].bgm_dirty = old[i].bgm_dirty;
+            memcpy(edits[i].bgm, old[i].bgm, sizeof(edits[i].bgm));
+            memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
+            edits[i].lsd_dirty = old[i].lsd_dirty;
+            memcpy(edits[i].lsd_custom, old[i].lsd_custom, sizeof(edits[i].lsd_custom));
+            memcpy(edits[i].lsd_device, old[i].lsd_device, sizeof(edits[i].lsd_device));
+            memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
+            edits[i].reward_dirty = old[i].reward_dirty;
+            memcpy(edits[i].reward_id, old[i].reward_id, sizeof(edits[i].reward_id));
+            memcpy(edits[i].reward_weight, old[i].reward_weight, sizeof(edits[i].reward_weight));
+            memcpy(edits[i].reward_qty, old[i].reward_qty, sizeof(edits[i].reward_qty));
+            memcpy(edits[i].reward_extra, old[i].reward_extra, sizeof(edits[i].reward_extra));
+            edits[i].icon_dirty = old[i].icon_dirty;
+            edits[i].icon_count = old[i].icon_count;
+            memcpy(edits[i].icons, old[i].icons, sizeof(edits[i].icons));
+            edits[i].enemy_icon_dirty = old[i].enemy_icon_dirty;
+            edits[i].enemy_icon_count = old[i].enemy_icon_count;
+            memcpy(edits[i].enemy_icons, old[i].enemy_icons, sizeof(edits[i].enemy_icons));
+        }
+        free(old);
+        log_write("Migrated %u drafts from project format 06 to 07", count);
     } else if (format05) {
         RbEdit05 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -466,7 +550,7 @@ static bool parse_project_file(const char *path, bool *migrated)
              * is opened. */
         }
         free(old);
-        log_write("Migrated %u drafts from project format 05 to 06", count);
+        log_write("Migrated %u drafts from project format 05 to 07", count);
     } else if (format04) {
         RbEdit04 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -496,7 +580,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 04 to 06", count);
+        log_write("Migrated %u drafts from project format 04 to 07", count);
     } else if (format03) {
         RbEdit03 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -521,7 +605,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 03 to 06", count);
+        log_write("Migrated %u drafts from project format 03 to 07", count);
     } else {
         RbEdit02 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -541,11 +625,11 @@ static bool parse_project_file(const char *path, bool *migrated)
             migrate_old_overrides(&edits[i], old[i].overrides, old[i].override_count);
         }
         free(old);
-        log_write("Migrated %u drafts from project format 02 to 06", count);
+        log_write("Migrated %u drafts from project format 02 to 07", count);
     }
     fclose(f);
     edit_count = count;
-    *migrated = !format06;
+    *migrated = !format07;
     log_write("Loaded project %s: %u draft(s)", path, count);
     return true;
 }
@@ -592,6 +676,16 @@ static void load_project(void)
         if (edits[i].enemy_icon_count > 5) edits[i].enemy_icon_count = 0;
         for (int ii = 0; ii < 5; ++ii)
             if (edits[i].enemy_icons[ii] > 96) edits[i].enemy_icons[ii] = 0;
+        edits[i].survival_dirty = edits[i].survival_dirty ? 1 : 0;
+        if (edits[i].survival_count > 7) edits[i].survival_count = 0;
+        if (!edits[i].survival_count) edits[i].survival_flag = 0;
+        else if (!edits[i].survival_flag) edits[i].survival_flag = 1;
+        for (int ii = 0; ii < 7; ++ii) {
+            if (edits[i].survival_phases[ii] == edits[i].id) edits[i].survival_phases[ii] = 0;
+            for (int jj = 0; jj < ii; ++jj)
+                if (edits[i].survival_phases[ii] && edits[i].survival_phases[ii] == edits[i].survival_phases[jj])
+                    edits[i].survival_phases[ii] = 0;
+        }
         for (int s = 0; s < 2; ++s) {
             edits[i].lsd_custom[s] = edits[i].lsd_custom[s] ? 1 : 0;
             if (edits[i].lsd[s].effect_count > 3) edits[i].lsd[s].effect_count = 0;
@@ -759,6 +853,7 @@ static const char *editor_field_label(unsigned row)
     case ED_ICONS: return "Expected enemy icons (Aragami cards)";
     case ED_ENEMYDB: return "Enemy database";
     case ED_AUDIO: return "Mission BGM slots / preview";
+    case ED_SURVIVAL: return "Create Survival Mission";
     default: return "";
     }
 }
@@ -2977,6 +3072,331 @@ static bool choose_enemy_icon(unsigned current, uint8_t *out)
     }
 }
 
+static void survival_read(uint16_t id, const RbEdit *override, uint8_t *count,
+                          uint16_t ids[7], uint8_t *flag)
+{
+    memset(ids, 0, sizeof(uint16_t) * 7);
+    *count = 0; *flag = 0;
+    const RbEdit *e = override ? override : find_edit(id);
+    if (e && e->survival_dirty) {
+        unsigned n = e->survival_count > 7 ? 7 : e->survival_count;
+        *count = (uint8_t)n;
+        for (unsigned i = 0; i < n; ++i) ids[i] = e->survival_phases[i];
+        *flag = (uint8_t)e->survival_flag;
+        return;
+    }
+    if (e && e->is_clone) return; /* fresh clones never inherit donor chains */
+    const RcMission *m = rc_find(&catalog, id);
+    if (m) {
+        unsigned n = m->chain_count > 7 ? 7 : m->chain_count;
+        *count = (uint8_t)n;
+        for (unsigned i = 0; i < n; ++i) ids[i] = m->chain[i];
+        *flag = m->survival_flag;
+    }
+}
+static const char *mission_title_by_id(uint16_t id, char *buf, size_t cap)
+{
+    const RbEdit *e = id == working.id ? &working : find_edit(id);
+    if (e) snprintf(buf, cap, "%s", e->str[0][ED_TITLE]);
+    else {
+        const RcMission *m = rc_find(&catalog, id);
+        snprintf(buf, cap, "%s", m ? m->str[0][0] : "?");
+    }
+    return buf;
+}
+static bool survival_in_list(const uint16_t *ids, unsigned n, uint16_t id)
+{
+    for (unsigned i = 0; i < n; ++i) if (ids[i] == id) return true;
+    return false;
+}
+static bool survival_phase_owner(uint16_t id, uint16_t *root_out, unsigned *phase_out)
+{
+    for (unsigned i = 0; i < catalog.count; ++i) {
+        const RcMission *m = &catalog.items[i];
+        if (catalog_is_stale_custom_clone(m)) continue;
+        uint8_t cnt, fl; uint16_t ch[7];
+        survival_read(m->id, NULL, &cnt, ch, &fl);
+        for (unsigned k = 0; k < cnt; ++k)
+            if (ch[k] == id) {
+                if (root_out) *root_out = m->id;
+                if (phase_out) *phase_out = k + 2;
+                return true;
+            }
+    }
+    for (unsigned i = 0; i < edit_count; ++i) {
+        const RbEdit *e = &edits[i];
+        if (!e->is_clone || !e->survival_dirty) continue;
+        unsigned n = e->survival_count > 7 ? 7 : e->survival_count;
+        for (unsigned k = 0; k < n; ++k)
+            if (e->survival_phases[k] == id) {
+                if (root_out) *root_out = e->id;
+                if (phase_out) *phase_out = k + 2;
+                return true;
+            }
+    }
+    return false;
+}
+static const char *editor_survival_label(const RbEdit *e)
+{
+    uint8_t cnt, fl; uint16_t ch[7];
+    survival_read(e->id, e, &cnt, ch, &fl);
+    if (cnt) return "Survival Mission Chain";
+    if (e->survival_dirty) return "Create Survival Mission";
+    if (!e->is_clone) {
+        const RcMission *m = rc_find(&catalog, e->id);
+        if (m && m->survival_flag) return "Survival Phase (linked)";
+    }
+    return "Create Survival Mission";
+}
+static int survival_pick_free(uint16_t current_id, const uint16_t *temp_ids,
+                              unsigned temp_count, uint16_t *out)
+{
+    uint8_t *locked = calloc(65536, 1);
+    uint16_t *cand = calloc(2048, sizeof(*cand));
+    if (!locked || !cand) { free(locked); free(cand); return 0; }
+    for (unsigned i = 0; i < catalog.count; ++i) {
+        const RcMission *m = &catalog.items[i];
+        if (catalog_is_stale_custom_clone(m)) continue;
+        if ((m->id >= 10000 && m->id < 20000) || m->category < 1 || m->category > 15)
+            locked[m->id] = 1;
+        const RbEdit *e = find_edit(m->id);
+        if (e && e->survival_dirty) {
+            if (e->survival_count) {
+                locked[m->id] = 1;
+                for (unsigned k = 0; k < e->survival_count && k < 7; ++k)
+                    locked[e->survival_phases[k]] = 1;
+            }
+        } else if (m->chain_count) {
+            locked[m->id] = 1;
+            for (unsigned k = 0; k < m->chain_count && k < 7; ++k) locked[m->chain[k]] = 1;
+        } else if (m->survival_flag) {
+            locked[m->id] = 1;
+        }
+    }
+    for (unsigned i = 0; i < edit_count; ++i) {
+        const RbEdit *e = &edits[i];
+        if (e->is_clone && e->survival_dirty && e->survival_count) {
+            locked[e->id] = 1;
+            for (unsigned k = 0; k < e->survival_count && k < 7; ++k)
+                locked[e->survival_phases[k]] = 1;
+        }
+    }
+    unsigned n = 0;
+    for (unsigned i = 0; i < catalog.count && n < 2048; ++i) {
+        const RcMission *m = &catalog.items[i];
+        if (catalog_is_stale_custom_clone(m)) continue;
+        if (m->id == current_id || locked[m->id] || survival_in_list(temp_ids, temp_count, m->id))
+            continue;
+        cand[n++] = m->id;
+    }
+    for (unsigned i = 0; i < edit_count && n < 2048; ++i) {
+        const RbEdit *e = &edits[i];
+        if (!e->is_clone) continue;
+        if (e->id == current_id || locked[e->id] || survival_in_list(temp_ids, temp_count, e->id))
+            continue;
+        if (rc_find(&catalog, e->id)) continue;
+        cand[n++] = e->id;
+    }
+    free(locked);
+    if (!n) {
+        free(cand);
+        snprintf(status, sizeof(status), "No free unlinked missions remain for a survival phase.");
+        return 0;
+    }
+    unsigned sel = 0;
+    const unsigned page = 10;
+    bool picked = false;
+    for (;;) {
+        unsigned start = sel >= page ? sel - page + 1 : 0;
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD, "Survival phase picker — free unlinked missions");
+        ui_text_box(24, 40, 912, 18, 13, MUTED,
+                    "Only missions not already root/phase of a survival chain are listed. Cross selects.");
+        for (unsigned r = 0; r < page && start + r < n; ++r) {
+            unsigned idx = start + r;
+            int y = 68 + (int)r * 41;
+            ui_fill(24, y, 912, 37, idx == sel ? SELECTED : PANEL);
+            char title[64], line[240];
+            mission_title_by_id(cand[idx], title, sizeof(title));
+            const RbEdit *e = find_edit(cand[idx]);
+            const RcMission *m = rc_find(&catalog, cand[idx]);
+            unsigned rank = e ? e->rank : m ? m->rank : 0;
+            unsigned field = e ? e->field : m ? m->field : 0;
+            snprintf(line, sizeof(line), "ID %-5u  R%-2u F%-2u  %s",
+                     cand[idx], rank, field, title);
+            ui_text_box(36, y + 8, 890, 22, 17, TEXT, line);
+        }
+        ui_text_box(24, 478, 912, 22, 15, GOLD,
+                    "Up/Down mission   L/R page   Cross add/replace this phase   Circle cancel");
+        char info[120];
+        snprintf(info, sizeof(info), "%u free mission(s) available   (%u / %u)", n, sel + 1, n);
+        ui_text_box(24, 510, 912, 20, 14, TEXT, info);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = n - 1; }
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % n;
+        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) { if (sel >= page) sel -= page; else sel = 0; }
+        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += page; if (sel >= n) sel = n - 1; }
+        if (p & SCE_CTRL_CROSS) { *out = cand[sel]; picked = true; break; }
+        if (p & SCE_CTRL_CIRCLE) break;
+    }
+    free(cand);
+    return picked ? 1 : 0;
+}
+static void open_survival_screen(void)
+{
+    uint8_t base_count = 0, base_flag = 0;
+    uint16_t base_ids[7];
+    survival_read(working.id, &working, &base_count, base_ids, &base_flag);
+    uint16_t owner = 0; unsigned phase_no = 0;
+    if (survival_phase_owner(working.id, &owner, &phase_no)) {
+        uint8_t oc = 0, of = 0; uint16_t och[7];
+        survival_read(owner, NULL, &oc, och, &of);
+        for (;;) {
+            ui_begin();
+            ui_text_box(24, 12, 912, 30, 22, GOLD, "Survival Mission — linked phase");
+            char msg[240];
+            snprintf(msg, sizeof(msg), "This mission ID %u is already Phase %u of survival mission P1 ID %u.",
+                     working.id, phase_no, owner);
+            ui_text_box(24, 48, 912, 42, 17, TEXT, msg);
+            char tbuf[64];
+            mission_title_by_id(owner, tbuf, sizeof(tbuf));
+            snprintf(msg, sizeof(msg), "Phase 1: ID %u  %s", owner, tbuf);
+            ui_text_box(40, 104, 880, 24, 18, GOLD, msg);
+            for (unsigned k = 0; k < oc; ++k) {
+                const char *label = (k + 2 == phase_no) ? "  <== selected phase" : "";
+                mission_title_by_id(och[k], tbuf, sizeof(tbuf));
+                snprintf(msg, sizeof(msg), "Phase %u: ID %u  %s%s", k + 2, och[k], tbuf, label);
+                ui_text_box(40, 134 + (int)k * 30, 880, 24, 17,
+                            k + 2 == phase_no ? ACCENT : TEXT, msg);
+            }
+            ui_text_box(24, 474, 912, 22, 15, GOLD,
+                        "A linked phase cannot be edited or linked into another chain. Circle back.");
+            ui_text_box(24, 510, 912, 20, 14, MUTED,
+                        "Clear the chain from its Phase 1 root mission to release its phases.");
+            ui_present();
+            uint32_t p = poll_pressed();
+            if (p & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS)) break;
+        }
+        return;
+    }
+    bool existing = base_count > 0 || base_flag != 0;
+    uint8_t tmp_count = base_count > 7 ? 7 : base_count;
+    uint16_t tmp[7];
+    memcpy(tmp, base_ids, sizeof(tmp));
+    uint8_t tmp_flag = base_flag ? base_flag : 1;
+    unsigned sel = 0;
+    char note[220] = "";
+    for (;;) {
+        if (sel > tmp_count) sel = tmp_count;
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD,
+                    tmp_count ? "Survival Mission Chain — phase order" : "Create Survival Mission");
+        ui_text_box(24, 42, 912, 20, 14, MUTED,
+                    "Phase 1 is the mission currently being edited. Select at least 1 more free mission (2+ phases).");
+        char tbuf[64], line[280];
+        int y = 72;
+        ui_fill(24, y, 912, 34, sel == 0 ? SELECTED : PANEL);
+        mission_title_by_id(working.id, tbuf, sizeof(tbuf));
+        snprintf(line, sizeof(line), "Phase 1   ID %u   %s   [current mission]", working.id, tbuf);
+        ui_text_box(36, y + 7, 890, 24, 18, GOLD, line);
+        for (unsigned i = 0; i < tmp_count; ++i) {
+            y = 110 + (int)i * 36;
+            ui_fill(24, y, 912, 32, sel == i + 1 ? SELECTED : PANEL);
+            mission_title_by_id(tmp[i], tbuf, sizeof(tbuf));
+            const RbEdit *e = find_edit(tmp[i]);
+            const RcMission *m = rc_find(&catalog, tmp[i]);
+            unsigned rank = e ? e->rank : m ? m->rank : 0;
+            unsigned field = e ? e->field : m ? m->field : 0;
+            snprintf(line, sizeof(line), "Phase %u   ID %u   R%-2u F%-2u   %s",
+                     i + 2, tmp[i], rank, field, tbuf);
+            ui_text_box(36, y + 6, 890, 22, 17, TEXT, line);
+        }
+        if (!tmp_count) {
+            ui_fill(24, 114, 912, 70, PANEL);
+            ui_text_box(40, 128, 880, 24, 17, MUTED,
+                        "No additional phases selected. Press Select to choose Phase 2 from free missions.");
+            ui_text_box(40, 154, 880, 20, 14, MUTED,
+                        "Mission BGM / Create Survival Mission tab links Phase 1 with the chosen phase order.");
+        }
+        snprintf(line, sizeof(line), "Total phases: %u   (phase 1 + %u additional, max 8 total)", tmp_count + 1, tmp_count);
+        ui_text_box(24, 398, 912, 22, 15, ACCENT, line);
+        ui_text_box(24, 434, 912, 22, 15, GOLD,
+                    "Up/Down phase   Select add   Cross replace   Triangle remove   Square finish/link");
+        ui_text_box(24, 460, 912, 22, 15, GOLD,
+                    "Start clear/unlink chain   Circle cancel/back");
+        ui_text_box(24, 490, 912, 20, 14, MUTED,
+                    "Linked phase missions become reserved hidden phases and cannot be linked elsewhere.");
+        ui_text_box(24, 514, 912, 20, 14, TEXT, note[0] ? note : status);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = tmp_count; }
+        if (p & SCE_CTRL_DOWN) { if (sel < tmp_count) ++sel; else sel = 0; }
+        if (p & SCE_CTRL_CIRCLE) break;
+        if (p & SCE_CTRL_START) {
+            if (!tmp_count && !existing) {
+                snprintf(note, sizeof(note), "No survival chain to clear.");
+            } else if (confirm_yesno("Clear this survival mission chain and release its phases?")) {
+                memset(working.survival_phases, 0, sizeof(working.survival_phases));
+                working.survival_dirty = 1; working.survival_count = 0; working.survival_flag = 0;
+                working.kst_dirty = 1; working_dirty = true;
+                snprintf(status, sizeof(status), "Survival chain cleared for mission %u.", working.id);
+                return;
+            }
+        }
+        if (p & SCE_CTRL_SELECT) {
+            if (tmp_count >= 7) { snprintf(note, sizeof(note), "Maximum 8 phases total (phase 1 + 7)."); continue; }
+            uint16_t picked = 0;
+            if (survival_pick_free(working.id, tmp, tmp_count, &picked)) {
+                tmp[tmp_count++] = picked;
+                sel = tmp_count;
+                snprintf(note, sizeof(note), "Phase %u set to mission ID %u.", tmp_count + 1, picked);
+            }
+        }
+        if (p & SCE_CTRL_CROSS) {
+            if (sel == 0) {
+                if (tmp_count >= 7) { snprintf(note, sizeof(note), "Maximum 8 phases total (phase 1 + 7)."); continue; }
+                uint16_t picked = 0;
+                if (survival_pick_free(working.id, tmp, tmp_count, &picked)) {
+                    tmp[tmp_count++] = picked;
+                    sel = tmp_count;
+                    snprintf(note, sizeof(note), "Phase %u set to mission ID %u.", tmp_count + 1, picked);
+                }
+            } else {
+                uint16_t picked = 0;
+                if (survival_pick_free(working.id, tmp, tmp_count, &picked)) {
+                    tmp[sel - 1] = picked;
+                    snprintf(note, sizeof(note), "Phase %u replaced with mission ID %u.", sel + 1, picked);
+                }
+            }
+        }
+        if (p & SCE_CTRL_TRIANGLE) {
+            if (!sel) snprintf(note, sizeof(note), "Phase 1 is the current mission and cannot be removed.");
+            else {
+                uint16_t removed = tmp[sel - 1];
+                for (unsigned i = sel; i < tmp_count; ++i) tmp[i - 1] = tmp[i];
+                tmp[--tmp_count] = 0;
+                if (sel > tmp_count) sel = tmp_count;
+                snprintf(note, sizeof(note), "Phase mission %u removed from chain.", removed);
+            }
+        }
+        if (p & SCE_CTRL_SQUARE) {
+            if (tmp_count < 1) {
+                snprintf(note, sizeof(note), "Select at least one additional free mission: minimum 2 phases total.");
+                continue;
+            }
+            working.survival_dirty = 1;
+            working.survival_count = tmp_count;
+            memcpy(working.survival_phases, tmp, sizeof(tmp));
+            working.survival_flag = tmp_flag ? tmp_flag : 1;
+            working.kst_dirty = 1; working_dirty = true;
+            snprintf(status, sizeof(status), "Survival mission linked: %u phases starting at mission ID %u.",
+                     tmp_count + 1, working.id);
+            return;
+        }
+    }
+}
+
 static void open_icons_screen(void)
 {
     char err[200] = "";
@@ -3108,9 +3528,11 @@ static void open_editor(uint16_t id, bool clone_new)
                  (unsigned)working.field, working.time);
         ui_text_box(26, 44, 640, 22, 16, MUTED, sub);
         for (unsigned r = 0; r < ED_COUNT; ++r) {
-            int y = 62 + (int)r * 28;
-            ui_fill(24, y, 640, 25, r == editor_row ? SELECTED : PANEL);
-            ui_text_box(34, y + 3, 370, 21, 15, TEXT, editor_field_label(r));
+            int y = 56 + (int)r * 25;
+            ui_fill(24, y, 640, 23, r == editor_row ? SELECTED : PANEL);
+            const char *rlabel = editor_field_label(r);
+            if (r == ED_SURVIVAL) rlabel = editor_survival_label(&working);
+            ui_text_box(34, y + 2, 370, 20, 15, TEXT, rlabel);
             char value[180] = "";
             if (r <= ED_CONTEXT) {
                 const char *s = working.str[0][r];
@@ -3139,17 +3561,28 @@ static void open_editor(uint16_t id, bool clone_new)
             }
             else if (r == ED_ENEMYDB) snprintf(value, sizeof(value), "%s", enemy_db_count() ? "Cross to browse" : "Cross to load");
             else if (r == ED_AUDIO) snprintf(value, sizeof(value), "%s", working.bgm_dirty ? "replaced (Cross edit)" : "Cross to replace/preview");
-            ui_text_box(400, y + 3, 255, 21, 14, ACCENT, value);
+            else if (r == ED_SURVIVAL) {
+                uint8_t sc, sf; uint16_t sids[7];
+                survival_read(working.id, &working, &sc, sids, &sf);
+                if (sc) {
+                    char tbuf[64];
+                    mission_title_by_id(sids[0], tbuf, sizeof(tbuf));
+                    snprintf(value, sizeof(value), "%u phase(s)  P2 #%u %.12s", sc + 1, sids[0], tbuf);
+                } else if (working.survival_dirty) snprintf(value, sizeof(value), "cleared / not linked");
+                else snprintf(value, sizeof(value), "%s",
+                              editor_survival_label(&working)[0] == 'S' ? "linked phase" : "Cross to create");
+            }
+            ui_text_box(400, y + 2, 255, 20, 14, ACCENT, value);
         }
         ui_map(working.field, 684, 96, 248);
         ui_text_box(684, 160, 250, 24, 16, TEXT, edit_field_name(&working));
         ui_text_box(684, 190, 250, 26, 16, ACCENT, working.is_clone ? "Custom clone (editable)" : "Mission draft (saved to data)");
         ui_text_box(684, 232, 250, 120, 15, MUTED,
                     "All string edits show three language bars. Enemy display names and cloned mission strings are written back with the 3-locale TOC repack on build.");
-        ui_text_box(26, 490, 910, 22, 16, GOLD, "Up/Down row   Cross edit/open   Left/Right adjust   Start save draft   Circle back");
+        ui_text_box(26, 476, 910, 20, 15, GOLD, "Up/Down row   Cross edit/open   Left/Right adjust   Start save draft   Circle back");
         char footer[360];
         snprintf(footer, sizeof(footer), "%s%s", working_dirty ? "UNSAVED  " : "", status);
-        ui_text_box(26, 514, 910, 22, 15, TEXT, footer);
+        ui_text_box(26, 504, 910, 24, 15, TEXT, footer);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) editor_row = (editor_row + ED_COUNT - 1) % ED_COUNT;
@@ -3191,6 +3624,7 @@ static void open_editor(uint16_t id, bool clone_new)
             else if (editor_row == ED_ICONS) open_icons_screen();
             else if (editor_row == ED_ENEMYDB) open_enemy_db_screen();
             else if (editor_row == ED_AUDIO) open_bgm_screen();
+            else if (editor_row == ED_SURVIVAL) open_survival_screen();
         }
         if (p & SCE_CTRL_START) {
             if (!working_dirty && !working_new) { snprintf(status, sizeof(status), "No changes in this draft."); }
@@ -3335,6 +3769,20 @@ static void draw_browser(void)
             char chip[24];
             snprintf(chip, sizeof(chip), "#%u", icons[i]);
             ui_text_box(x, 404, 58, 16, 12, GOLD, chip);
+        }
+        uint8_t surv_cnt = 0, surv_flag = 0; uint16_t surv_ids[7];
+        survival_read((uint16_t)visible_ids[selected], sele, &surv_cnt, surv_ids, &surv_flag);
+        if (surv_cnt) {
+            char surv_line[220] = "";
+            size_t at = 0;
+            at += (size_t)snprintf(surv_line + at, sizeof(surv_line) - at,
+                                   "Survival chain: P1 #%u", visible_ids[selected]);
+            for (unsigned i = 0; i < surv_cnt && at + 10 < sizeof(surv_line); ++i)
+                at += (size_t)snprintf(surv_line + at, sizeof(surv_line) - at,
+                                       " > P%u #%u", i + 2, surv_ids[i]);
+            ui_text_box(610, 432, 326, 44, 13, GOLD, surv_line);
+        } else if (sele == NULL && surv_flag != 0) {
+            ui_text_box(610, 432, 326, 40, 13, MUTED, "Survival phase row (linked to a chain)");
         }
     }
     ui_button(1, 34, 496, 22); ui_text(62, 500, 1.5f, MUTED, "OPEN");

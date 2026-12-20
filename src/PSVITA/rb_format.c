@@ -619,6 +619,123 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
         ids[n++] = clone_ids[k].id;
     }
     qsort(ids, (size_t)n, sizeof(uint16_t), cmp_u16);
+    /* Survival chains: phase 1 is the root mission itself; +0x102 stores
+     * phase 2..N in order, +0x110 stores their count (max 7) and +0x112 is
+     * the survival flag byte.  Linked phase missions become hidden phase
+     * rows (category 256 - root category, flag 1) so they cannot be entered
+     * as standalone missions or re-linked into another chain. */
+    typedef struct { uint16_t phase, root, category; } SurvivalPhaseOverride;
+    SurvivalPhaseOverride phase_ov[RB_MAX_EDITS * 7];
+    unsigned phase_ov_n = 0;
+    for (unsigned i = 0; i < edit_count; ++i) {
+        const RbEdit *sed = &edits[i];
+        if (!sed->survival_dirty) continue;
+        if (sed->survival_count > 7) {
+            snprintf(error, error_cap, "Survival mission %u has more than 7 additional phases", sed->id);
+            return false;
+        }
+        uint16_t root_cat = 7;
+        const uint8_t *root_src = NULL;
+        if (!sed->is_clone) {
+            if (!rb_kst_row(&orig[0], sed->id, &root_src, NULL)) {
+                snprintf(error, error_cap, "Survival root mission %u missing from mission.kst", sed->id);
+                return false;
+            }
+            root_cat = rd16(root_src + 0xf0);
+            if (sed->meta_dirty) {
+                uint16_t oc = rd16(root_src + 0xf0);
+                uint8_t orank = root_src[6];
+                if (sed->reserved[0] && sed->reserved[0] <= 15 &&
+                    oc == sed->reserved[0] && sed->rank != orank)
+                    root_cat = sed->rank;
+            }
+        }
+        if (sed->survival_count && (root_cat < 1 || root_cat > 15)) {
+            snprintf(error, error_cap, "Survival root mission %u has non-order category %u",
+                     sed->id, (unsigned)root_cat);
+            return false;
+        }
+        for (unsigned k = 0; k < sed->survival_count; ++k) {
+            uint16_t pid = sed->survival_phases[k];
+            if (!pid || pid == sed->id) {
+                snprintf(error, error_cap, "Invalid survival phase ID %u for mission %u",
+                         (unsigned)pid, sed->id);
+                return false;
+            }
+            bool exists = false;
+            for (int ii = 0; ii < n; ++ii) if (ids[ii] == pid) exists = true;
+            if (!exists) {
+                snprintf(error, error_cap, "Survival phase mission %u does not exist", (unsigned)pid);
+                return false;
+            }
+            for (unsigned kk = 0; kk < k; ++kk) {
+                if (sed->survival_phases[kk] == pid) {
+                    snprintf(error, error_cap, "Survival phase mission %u is listed twice", (unsigned)pid);
+                    return false;
+                }
+            }
+            for (unsigned po = 0; po < phase_ov_n; ++po) {
+                if (phase_ov[po].phase == pid && phase_ov[po].root != sed->id) {
+                    snprintf(error, error_cap, "Survival phase mission %u is already linked to mission %u",
+                             (unsigned)pid, (unsigned)phase_ov[po].root);
+                    return false;
+                }
+            }
+            /* A phase cannot itself be another survival mission root, nor be
+             * linked as a phase of another stock survival chain. */
+            const RbEdit *ped = find_edit(&edits[0], edit_count, pid);
+            if (ped && ped->survival_dirty) {
+                if (ped->survival_count) {
+                    snprintf(error, error_cap, "Survival phase mission %u is already a survival root", (unsigned)pid);
+                    return false;
+                }
+            } else if (!(ped && ped->is_clone) && rb_kst_row(&orig[0], pid, &root_src, NULL)) {
+                if (rd16(root_src + 0x110) > 0) {
+                    snprintf(error, error_cap, "Survival phase mission %u is already a survival root", (unsigned)pid);
+                    return false;
+                }
+            }
+            for (int rr = 0; rr < n; ++rr) {
+                uint16_t oid = ids[rr];
+                if (oid == sed->id || oid == pid) continue;
+                const RbEdit *oed = find_edit(&edits[0], edit_count, oid);
+                if (oed && oed->survival_dirty) continue;
+                const uint8_t *orow = NULL;
+                if (!rb_kst_row(&orig[0], oid, &orow, NULL)) continue;
+                unsigned oc = rd16(orow + 0x110);
+                if (!oc) continue;
+                if (oc > 7) oc = 7;
+                for (unsigned kk = 0; kk < oc; ++kk) {
+                    if (rd16(orow + 0x102 + kk * 2) == pid) {
+                        snprintf(error, error_cap,
+                                 "Survival phase mission %u is already linked to mission %u",
+                                 (unsigned)pid, (unsigned)oid);
+                        return false;
+                    }
+                }
+            }
+            if (!ped && rb_kst_row(&orig[0], pid, &root_src, NULL) &&
+                rd16(root_src + 0xf0) > 15) {
+                bool was_phase_of_root = false;
+                if (!sed->is_clone && rb_kst_row(&orig[0], sed->id, &root_src, NULL)) {
+                    unsigned oc = rd16(root_src + 0x110);
+                    if (oc > 7) oc = 7;
+                    for (unsigned kk = 0; kk < oc; ++kk)
+                        if (rd16(root_src + 0x102 + kk * 2) == pid) was_phase_of_root = true;
+                }
+                if (!was_phase_of_root) {
+                    snprintf(error, error_cap, "Survival phase mission %u is a hidden phase row", (unsigned)pid);
+                    return false;
+                }
+            }
+            if (phase_ov_n < RB_MAX_EDITS * 7) {
+                phase_ov[phase_ov_n].phase = pid;
+                phase_ov[phase_ov_n].root = sed->id;
+                phase_ov[phase_ov_n].category = (uint16_t)(256u - root_cat);
+                ++phase_ov_n;
+            }
+        }
+    }
     uint32_t new_max = ids[n - 1];
     if (new_max > 65535) { snprintf(error, error_cap, "Mission KST ID exceeds 16-bit range"); return false; }
     uint32_t new_pages = 1 + new_max / 256;
@@ -706,6 +823,21 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 row[0xe7] = 0; row[0xe9] = 0; row[0xea] = 0; row[0xeb] = 0;
                 memset(row + 0x102, 0, 0x115 - 0x102 + 1);
                 wr16(row + 0xf0, 7);
+            }
+            if (ed && ed->survival_dirty) {
+                unsigned sc = ed->survival_count > 7 ? 7 : ed->survival_count;
+                memset(row + 0x102, 0, 14);
+                for (unsigned pi = 0; pi < sc; ++pi)
+                    wr16(row + 0x102 + pi * 2, ed->survival_phases[pi]);
+                wr16(row + 0x110, (uint16_t)sc);
+                wr16(row + 0x112, sc ? (uint16_t)(ed->survival_flag ? ed->survival_flag : 1) : 0);
+            }
+            for (unsigned po = 0; po < phase_ov_n; ++po) {
+                if (phase_ov[po].phase != id) continue;
+                wr16(row + 0xf0, phase_ov[po].category);
+                wr16(row + 0x112, 1);
+                memset(row + 0x102, 0, 14);
+                wr16(row + 0x110, 0);
             }
             if (ed && ed->enemy_icon_dirty) {
                 unsigned ic = ed->enemy_icon_count;

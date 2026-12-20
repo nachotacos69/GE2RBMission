@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.10` is a standalone PS Vita homebrew editor for the North American
+Build `00.11` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.10.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.11.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.10)
+### Mission Order browser (v00.11)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -126,6 +126,18 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   deleted spawn rows. Deleted rows and remapped class IDs are shown in the
   live preview. Build rejects invalid rule values, missing classes/volumes and
   missions that would lose every goal/spawn row.
+- **Survival mission creation and phase chains**: the mission editor has a
+  bottom **Create Survival Mission / Survival Mission Chain** row after
+  Mission BGM. Phase 1 is the current mission; **Select** adds a free unlinked
+  mission (up to 8 phases total), **Cross** replaces a selected phase,
+  **Triangle** removes it, **Square** links/finishes the chain, and **Start**
+  clears an existing chain. The screen shows every phase order mission ID and
+  title, and opening a mission already reserved as a linked phase shows its
+  chain owner and cannot re-link it. Linking writes KST row `+0x102` phase
+  IDs, `+0x110` count (1..7, phase 1 is the root) and `+0x112` flag, and marks
+  each linked phase row as a hidden phase (category `256 - root category`,
+  flag 1) wherever it is edited in the builder. The picker excludes missions
+  already used as a survival root/phase in stock data or saved drafts.
 - **BGM**: five `FieldBgm_tbl` track slots are shown per mission; Left/Right
   steps the track ID, **Cross** opens the 307-track `GameBgm_tbl` picker,
   **Triangle** previews via `sceAtrac`, and the chosen IDs are written back
@@ -135,8 +147,8 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   looped tracks call `sceAtracSetLoopNum(..., INFINITE)`, avoiding the
   previous `0x80630017` errors for non-looping tracks.
 - Mission editor **Start** saves the draft to
-  `ux0:data/GE2RBMission/project.bin` format 06 (formats 02/03/04/05 migrate
-  automatically on load). Format 06 adds the expected-enemy Aragami card list
+  `ux0:data/GE2RBMission/project.bin` format 07 (formats 02–06 migrate
+  automatically on load). Format 07 adds survival chain root fields; format 06 added the expected-enemy Aragami card list
   alongside format 05's reward arrays, format 04's expanded class ops (12
   slots) and per-mission Link Support Device slots/custom device data; the
   mislabelled legacy `+0x11c` edit is dropped during 05->06 migration.
@@ -226,20 +238,27 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.10.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.11.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
 
-- `catalog.vcat` format 02 contains all 955 missions × 3 locales including
-  `mission.kst` row `+0xf0` category/rank used by the Mission Order screens.
+- `catalog.vcat` format 03 contains all 955 missions × 3 locales including
+  `mission.kst` row `+0xf0` category/rank used by the Mission Order screens
+  and survival chain fields at `+0x102`/`+0x110`/`+0x112`. Project format 07
+  stores per-draft survival root chains; formats 02–06 migrate automatically.
 - Clones use isolated donor copies with identifiers
   `<clone ID>_<field>_CustomNN`; up to the unused `god_game.res` module slots
   can be assigned in one project, subject to each slot's name-buffer capacity
   (longest stock slot names hold 34 characters).
 - Enemy replacement/addition imports the donor class tables plus its model
   archive and `state_meta_info.emi`; cross-field models have their route and
-  patrol/feeding payloads adapted to destination field assets.
+  patrol/feeding payloads adapted to destination field assets. If the donor
+  profile names a route (`Boss.fpth`, `WaniAngry.fpth`, etc.) that the target
+  field does not ship, the builder substitutes any usable `.fpth` the field
+  does provide and falls back to any cached `.stbl` patrol/feeding list, so
+  imported enemies are accepted by fields with a different route/profile
+  layout.
 - Link Support Device custom rows are appended with IDs above the stock 202
   `lsd.tr2` rows and use free stock article IDs below the current KST maximum;
   device descriptions use a fixed "Custom Link Support Device." string.

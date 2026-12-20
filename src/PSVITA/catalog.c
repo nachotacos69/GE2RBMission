@@ -27,10 +27,10 @@ bool rc_load(RcCatalog *cat)
     uint8_t *data = malloc((size_t)sz);
     if (!data || fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return false; }
     fclose(f);
-    if (memcmp(data, "GE2RBC02", 8) || u32(data + 8) != 2) { free(data); return false; }
+    if (memcmp(data, "GE2RBC03", 8) || u32(data + 8) != 3) { free(data); return false; }
     uint32_t count = u32(data + 12), locales = u32(data + 16), rec_size = u32(data + 20);
     uint32_t payload = u32(data + 24);
-    if (locales != RB_LOCALES || rec_size != 204 || count > 2048 || 32ull + payload != (size_t)sz ||
+    if (locales != RB_LOCALES || rec_size != 220 || count > 2048 || 32ull + payload != (size_t)sz ||
         fnv(data + 32, payload) != u32(data + 28)) { free(data); return false; }
     RcMission *items = calloc(count, sizeof(*items));
     if (!items) { free(data); return false; }
@@ -44,7 +44,11 @@ bool rc_load(RcCatalog *cat)
         m->category = r[15];
         if (m->icon_count > RB_MAX_ICONS) { free(items); free(data); return false; }
         for (unsigned k = 0; k < RB_MAX_ICONS; ++k) m->icons[k] = u16(r + 16 + k * 2);
-        const uint8_t *offs = r + 144;
+        for (unsigned k = 0; k < 7; ++k) m->chain[k] = u16(r + 144 + k * 2);
+        m->chain_count = r[158];
+        m->survival_flag = r[159];
+        if (m->chain_count > 7) { free(items); free(data); return false; }
+        const uint8_t *offs = r + 160;
         for (int l = 0; l < RB_LOCALES; ++l) {
             for (int k = 0; k < RB_STR_FIELDS; ++k) {
                 uint32_t off = u32(offs + (l * RB_STR_FIELDS + k) * 4);

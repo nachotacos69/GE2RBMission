@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.10 continuation session)
+Updated: 2026-12-20 (build 00.11 continuation session)
 
 ## Resume here
 
@@ -347,3 +347,35 @@ Updated: 2026-12-20 (build 00.10 continuation session)
   catalog generation against both clean and already-patched trees yields 955
   missions with no custom rows, and `make` publishes 00.10 VPK/data/patch to
   `/storage/emulated/0/GEB_TOOLS/GE2RBMission`.
+
+
+## 2026-12-20 editor build 00.11 — survival mission creation/viewing, field FPTH/STBL fallback
+
+- Survival chains decoded from EBOOT (`FUN_8104478e` / `getSurvivalDBMissionCntx`):
+  root row `+0x110` = additional phase count (phase 1 is root itself), `+0x102`
+  = up to 7 u16 phase 2..N mission IDs in order, `+0x112` = flag byte (1 on
+  current roots/phases; 2 on legacy base roots). Stock hidden phases use
+  category `256 - root_category` (241..254) and flag 1. Mission Order builds
+  survival context count+1 and phase list from these fields.
+- `catalog.vcat` format 03 adds chain count, flag and 7 phase IDs per mission.
+- Project format 07 (`GE2RBD07`) adds `survival_dirty`, count, flag and 7 phase
+  IDs per draft; formats 02–06 migrate automatically.
+- Editor: added bottom **Create Survival Mission / Survival Mission Chain**
+  row after Mission BGM. Survival screen shows P1 current mission and phase
+  order IDs/titles; Select adds free missions, Cross replaces, Triangle
+  removes, Square links with minimum 2 phases (max 8 total), Start clears.
+  Picker locks stock chain roots/phases, saved draft roots/phases, hidden
+  phase categories and 10xxx hidden missions. Opening a linked phase shows its
+  owner/phase number instead of allowing relinking.
+- `rb_kst_build` validates/writes root chain fields, rejects duplicate or
+  already-linked phases/roots, and converts linked phase rows to hidden phase
+  category/flag so they cannot be entered standalone. Runtime allocation stays
+  stock-compatible; no EBOOT survival patch needed.
+- FPTH/STBL fallback: `adapt_model_to_field` now substitutes any usable field
+  route when the donor profile's named `.fpth` is missing, and
+  `field_cache_any_point` falls back to any cached patrol/feeding `.stbl` pair
+  instead of requiring the exact enemy profile.
+- Build size: added survival UI exceeded the 0xe0000 text segment headroom at
+  -O2; switched target compile flag to `-Os` (text ~0xd55a0, ~43 KiB spare).
+- Verified: host build validation (adds survival root 567 -> phases 568/569
+  category 254 checks), `tests/test_ge2rb_formats.py`, `make` publishes 00.11.
