@@ -34,13 +34,16 @@ def main(root):
         assert struct.unpack_from('<H', clone_row, 0x08)[0] == 1
         assert struct.unpack_from('<H', clone_row, 0x0a)[0] == 0
         assert clone_row[0x0c:0x16] == bytes(10)
+        assert not any(clone_row[0xbc:0xe0])
+        assert clone_row[0xe9] == 0 and clone_row[0xea] == 0
+        assert not any(clone_row[0x102:0x116])
         assert struct.unpack_from('<H', clone_row, 0xf0)[0] == 7
         clone_module_index = struct.unpack_from('<H', clone_row, 0xe0)[0]
         raw_table = g.game.read_entry(g.game.find(0, 5, 'MissionModuleID_tbl'))
         assert len(raw_table) == (722 + 1) * 4
         clone_slot = struct.unpack_from('<I', raw_table, clone_module_index * 4)[0]
         slot_entry = g.game.entries[0][0][clone_slot]
-        assert slot_entry.label == '562_Park_Custom01.res'
+        assert slot_entry.label == '30562_Park_Custom01.res'
         assert tables[0].mission(30562)['title'] == 'Cloned Whetstone'
         assert tables[1].mission(30562)['title'] == 'Clone de Whetstone'
         result_tables = [Kst(g.result.read_entry(g.result.find(lang, 2, 'mission.kst')), 312)
@@ -52,16 +55,30 @@ def main(root):
         donor = g.mission_module(562)
         clone = g.mission_module(30562)
         assert donor.label.endswith('562_Park_NormalRank01.res')
-        assert clone.label.endswith('562_Park_Custom01.res')
+        assert clone.label.endswith('30562_Park_Custom01.res')
         assert donor.label != clone.label
+        clone_param = struct.unpack_from('<I', clone.read_entry(clone.find(0, 5, 'Parameter_tbl')), 0)[0]
+        assert clone_param == 2400, clone_param
+        clone_evt = struct.unpack_from('<I', clone.read_entry(clone.find(0, 5, 'EventScript_tbl')), 0)[0]
+        assert clone_evt == 0xffffffff, clone_evt
+        for lang in range(3):
+            ve = next(e for e in clone.entries[lang][6] if e.label == 'Version_str')
+            store, at, size = clone.extent(ve)
+            assert ve.units == 2 and ve.expanded == 0
+            assert store.read(at, size) == b'4\x00'
+        dlc = g.menu.child(next(e for e in g.menu.entries[0][4] if e.label == 'default_dlc.res'))
+        ext = Tr2(dlc.read_entry(next(e for e in dlc.entries[0][2] if e.label == 'mission_dlc_ext.tr2')), 'mission_dlc_ext')
+        assert 30562 in ext.ids
+        assert ext.cell_by_id('mission_dlc_ext_version', 30562) == b'\x04\x00\x00\x00'
+        assert ext.cell_by_id('mission_dlc_ext_type', 30562) == b'\x07'
         for lang in range(3):
             en_base = module_entry(donor, lang, 'en_base.tr2')
             assert '562_Park_NormalRank01' in en_base.label
             assert '562_Park_NormalRank01' in module_entry(donor, lang, 'en_trig_group.tr2').label
             en_clone = module_entry(clone, lang, 'en_base.tr2')
-            assert '562_Park_Custom01' in en_clone.label
+            assert '30562_Park_Custom01' in en_clone.label
             assert '562_Park_NormalRank01' not in en_clone.label
-            assert '562_Park_Custom01' in module_entry(clone, lang, 'en_trig_group.tr2').label
+            assert '30562_Park_Custom01' in module_entry(clone, lang, 'en_trig_group.tr2').label
 
             dtab = read_table(donor, lang, 'en_base.tr2')
             ctab = read_table(clone, lang, 'en_base.tr2')
@@ -97,27 +114,75 @@ def main(root):
         # Stock module class replacement/deletion, spawn deletion and BGM replacement.
         edited = g.mission_module(21128)
         eb = read_table(edited, 0, 'en_base.tr2')
-        assert eb.ids == (1, 2, 3, 4, 5, 6, 7, 8)
+        assert eb.ids == (1, 2, 3, 4, 5, 6, 7, 8, 9)
         names = [eb.cell_by_id('en_base_name', i).rstrip(b'\0').decode() for i in eb.ids]
         assert names == ['BoxFish_1', 'OgreTail_Thunder_1', 'OgreTail_Thunder_2',
                          'CocoonMaiden_Ice_1', 'ZakoWalker_1', 'ZakoCannon_1',
-                         'ZakoCannon_2', 'Devil_1'], names
+                         'ZakoCannon_2', 'Devil_1', 'OgreTail_1'], names
         qf = read_table(edited, 0, 'quest_flow.tr2')
-        assert qf.ids == (1, 2, 4, 5)
-        assert [qf.cell_by_id('quest_flow_enemy_entry_class_id', i)[0] for i in qf.ids] == [5, 8, 3, 3]
+        assert qf.ids == (1, 2, 3, 4)
+        assert [qf.cell_by_id('quest_flow_enemy_entry_class_id', i)[0] for i in qf.ids] == [9, 8, 3, 3]
         assert qf.cell_by_id('quest_flow_start_reaching_quest_ids', 4) == b''
-        for table, expected in (('EnemyList_tbl', (3, 4, 4, 6, 51, 8, 8, 9)),
-                                ('Smi_tbl', (32, 33, 33, 35, 52, 37, 37, 38)),
+        for table, expected in (('EnemyList_tbl', (3, 4, 4, 6, 51, 8, 8, 9, 53)),
+                                ('Smi_tbl', (32, 33, 33, 35, 52, 37, 37, 38, 54)),
                                 ('FieldBgm_tbl', (10, 11, 12, 13, 14))):
             raw = edited.read_entry(edited.find(0, 5, table))
             assert struct.unpack(f'<{len(raw)//4}I', raw) == expected, table
+        # Cross-field model routes/patrol tables must be adapted to target field 4.
+        donor_mod = g.mission_module(562)
+        target_mod = g.mission_module(21128)
+        for label in ('MS_105N_zako_walker.res', 'MS_101N_ouga.res'):
+            dm = donor_mod.child(next(e for e in donor_mod.entries[0][2] if e.label == label))
+            tm = target_mod.child(next(e for e in target_mod.entries[0][2] if e.label == label))
+            dl = sorted(e.label for e in dm.entries[0][2])
+            tl = sorted(e.label for e in tm.entries[0][2])
+            assert dl == tl, (label, dl, tl)
+            assert any(e.label.endswith('.fpth') for e in tm.entries[0][2])
+            assert any(e.label.endswith('.stbl') for e in tm.entries[0][2])
+            dp = next(e for e in dm.entries[0][2] if e.label.endswith('.fpth'))
+            tp = next(e for e in tm.entries[0][2] if e.label.endswith('.fpth'))
+            assert dm.read_entry(dp) != tm.read_entry(tp), label
         for lang in range(3):
-            assert len(edited.entries[lang][2]) == 53
+            assert len(edited.entries[lang][2]) == 55
             assert edited.entries[lang][2][51].label == 'MS_105N_zako_walker.res'
             assert edited.entries[lang][2][52].label == 'state_meta_info.emi'
+            assert edited.entries[lang][2][53].label == 'MS_101N_ouga.res'
+            assert edited.entries[lang][2][54].label == 'state_meta_info.emi'
             assert edited.entries[lang][2][51].location >> 28 in (12, 13)
 
-    print('host build validation passed: independent custom module, Custom category label, class/spawn/BGM edits, field assets preserved')
+        # Link Support Devices: stock slot edit on 562, custom device on clone.
+        assert struct.unpack_from('<HH', tables[0].rows[562], 0xec) == (7771, 0)
+        custom_article = struct.unpack_from('<H', clone_row, 0xec)[0]
+        assert custom_article > 0 and struct.unpack_from('<H', clone_row, 0xee)[0] == 0
+        assert struct.unpack_from('<HH', result_tables[0].rows[30562], 0xec) == (custom_article, 0)
+        for lang in range(3):
+            art = Kst(g.menu.read_entry(g.menu.find(lang, 4, 'article_nodbg.kst')))
+            assert custom_article in art.rows
+            row = art.rows[custom_article]
+            assert struct.unpack_from('<H', row, 2)[0] == 21
+            ptr = struct.unpack_from('<I', row, 0x1c)[0]
+            n = struct.unpack_from('<H', art.data, ptr)[0]
+            assert art.data[ptr + 2:ptr + 2 + n].rstrip(b'\0') == b'Custom Device'
+            assert struct.unpack_from('<7h', row, 0x20) == (10, 20, 30, 0, 0, 0, 0)
+            assert struct.unpack_from('<3H', row, 0x3e) == (203, 204, 0)
+            st = Tr2(g.result.read_entry(g.result.find(lang, 2, 'data-GameData-game-db-lsd-Tr2-lsd_str.tr2')), 'lsd_str')
+            assert custom_article in st.ids
+            assert b'Custom Link Support Device' in st.cell_by_id('lsd_str_text', custom_article)
+            assert 34 in st.ids and len(st.cell_by_id('lsd_str_text', 34)) > 1
+        expected_rows = {
+            203: [0, 120, 13, 150, 2, -1, 0, 0, 100],
+            204: [300, 60, 12, 170, 2, -1, 4, 0, 75],
+        }
+        for res in (g.result, g.base):
+            lt = Tr2(res.read_entry(res.find(0, 2, 'lsd.tr2')), 'lsd')
+            assert lt.ids[:202] == tuple(range(1, 203))
+            assert lt.ids[-2:] == (203, 204)
+            for ident, expected in expected_rows.items():
+                got = [int.from_bytes(lt.cell_by_id(c, ident), 'little',
+                                      signed=(c != 'lsd_probability')) for c in lt.columns]
+                assert got == expected, (ident, got)
+
+    print('host build validation passed: independent custom module, Custom category label, class/spawn/BGM/LSD edits, field assets preserved')
 
 
 if __name__ == '__main__':

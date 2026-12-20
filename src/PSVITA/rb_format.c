@@ -552,7 +552,7 @@ static const uint16_t var_offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130
 static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
 
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
-                  const uint16_t *clone_module_refs,
+                  const uint16_t *clone_module_refs, const uint16_t *lsd_device_overrides,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
                   char *error, size_t error_cap)
 {
@@ -646,14 +646,26 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
             if (ed && ed->is_clone) {
                 /* Custom missions live in mission type 2 ("Extras") under the
                  * unused category slot 7 (label source_code_text 1096,
-                 * patched to "Custom Missions"). Clear stock prerequisite
-                 * slots so the clone is selectable independently. */
+                 * patched to "Custom Missions"). Remove donor identity/junk:
+                 * prerequisites, donor story/event flags, continuation chains
+                 * and event flags are cleared so the clone is its own mission. */
                 row[4] = 2;
                 row[5] = 4;
+                row[7] = ed->field;
                 wr16(row + 0x08, 1);
                 wr16(row + 0x0a, 0);
                 memset(row + 0x0c, 0, 10);
+                memset(row + 0xbc, 0, 0xdf - 0xbc + 1);
+                row[0xe9] = 0;
+                row[0xea] = 0;
+                memset(row + 0x102, 0, 0x115 - 0x102 + 1);
                 wr16(row + 0xf0, 7);
+            }
+            if (lsd_device_overrides && edit_index >= 0) {
+                uint16_t d0 = lsd_device_overrides[edit_index * 2];
+                uint16_t d1 = lsd_device_overrides[edit_index * 2 + 1];
+                if (d0 != 0xFFFFu) wr16(row + 0xec, d0);
+                if (d1 != 0xFFFFu) wr16(row + 0xee, d1);
             }
             for (int vi = 0; vi < 7; ++vi) {
                 uint32_t ptr;

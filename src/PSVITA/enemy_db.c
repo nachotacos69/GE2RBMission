@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define ENEMY_RECORD 180
 static RbEnemyRecord *records;
@@ -11,6 +12,17 @@ static unsigned record_count;
 static bool loaded, valid;
 static uint32_t u32(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24; }
 static uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
+static int enemy_record_cmp(const void *a, const void *b)
+{
+    const RbEnemyRecord *x = a, *y = b;
+    int c = strcasecmp(x->model, y->model);
+    if (c) return c;
+    c = strcasecmp(x->display, y->display);
+    if (c) return c;
+    if (x->donor != y->donor) return x->donor < y->donor ? -1 : 1;
+    if (x->class_id != y->class_id) return x->class_id < y->class_id ? -1 : 1;
+    return 0;
+}
 static uint32_t fnv(const uint8_t *p, size_t n)
 {
     uint32_t h = 2166136261u;
@@ -49,6 +61,7 @@ bool enemy_db_load(void)
         }
     }
     free(raw);
+    qsort(records, count, sizeof(*records), enemy_record_cmp);
     record_count = count; valid = true;
     log_write("Enemy database loaded: %u classes", record_count);
     return true;

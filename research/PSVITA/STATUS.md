@@ -217,3 +217,38 @@ Updated: 2026-12-20 (during first continuation session after interruption)
 - Verified: host feature build + `tests/host_validate.py` (class replace/delete,
   spawn delete/remap, BGM, custom clone, Result KST), `tests/test_ge2rb_formats.py`,
   `make vita` (VPK 00.05).
+
+## 2026-12-20 editor build 00.06 — enemy add/MS lists, quest rules, LSD editing, clone identity
+
+- Enemy list and database now sort by `MS_...` model identity and support
+  Up/Down plus L/R paging. Enemy screen adds `Select` to add a donor class,
+  `Square` replace/restore, `Triangle` delete/restore, and live preview of
+  effective class IDs; class roster capacity supports up to 12 classes.
+- Cross-field donor model imports rewrite `Zako/Boss/Common/WaniAngry.fpth`
+  and `PointNameList_tbl` patrol/feeding `.stbl` payloads to the destination
+  field's cached assets instead of preserving donor routes.
+- Quest-flow editing uses legal choice lists (conditions/states/booleans),
+  a model-sorted spawn class picker, and volume picker; the compiler validates
+  scalar ranges/choices/volumes/classes/timers, remaps prerequisites when
+  rows/classes are deleted and rejects missions without a goal/spawn row.
+- Link Support Devices: two mission slots are confirmed in `mission.kst` row
+  `+0xec`/`+0xee` (article IDs); `article_nodbg.kst` type-21 device rows hold
+  seven attack values at `+0x20..+0x2d` and up to three `lsd.tr2` row IDs at
+  `+0x3e/+0x40/+0x42`; `lsd.tr2` has 202 stock rows and `lsd_str.tr2` is
+  localized. The new editor selects stock devices or edits custom attack/effect
+  values; build assigns free stock article IDs, appends lsd rows >202, rebuilds
+  all three localized article/lsd_str tables, patches Result and Base lsd.tr2
+  copies and writes both mission slots into mission KST.
+- Clone identity: module label now uses `<clone ID>_<field>_CustomNN`, module
+  `Version_str` is `"4\0"`, `Parameter_tbl[0]` is synchronized to the edit
+  timer and `EventScript_tbl` is cleared to `0xffffffff`; KST clone rows clear
+  donor flags/prerequisites/continuation fields; `mission_dlc_ext.tr2` receives
+  a version 4/type 7 clone row and `default_dlc.res` is relinked through
+  `god_menu.res`.
+- Project format 04 stores 12 class ops and LSD slots/custom data; format 02/03
+  drafts migrate automatically. Per-edit disk reloads were replaced by
+  filtered in-memory TR2 override refresh to remove lag spikes.
+- Verified: host feature build + `tests/host_validate.py` (clone identity/DLC
+  ext/KST sanitization, cross-field fpth/stbl adaptation, add/replace/delete
+  classes, quest remap, BGM, stock/custom LSD in Result/Base/article/lsd_str),
+  `tests/test_ge2rb_formats.py`, `make vita` (VPK 00.06).

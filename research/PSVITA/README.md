@@ -215,3 +215,19 @@ patch chain, blz4 exact roundtrip/MD5, 955-row 312-byte KST localization, and
   and `sceUserMainThreadStackSize` is set to 1 MiB. UI fixes: Triangle now
   clones, Select/Start builds, clone drafts load the donor module in enemy/
   spawn screens, and rank labels/filter no longer have an off-by-one error.
+
+## Mission Link Support Device resources (PCSE00789)
+
+- `mission.kst` row `+0xec` and `+0xee` contain two u16 device article IDs
+  (`+0xee` is only populated on a few missions). `god` module
+  `god_D01741C9` copies both into runtime fields `+0x779` and `+0x7ab`, and
+  Result `god_EB8A2749` resolves them to article effects.
+- `god_menu.res` group 4 `article_nodbg.kst` (localized, stride 72, 5240 rows,
+  max ID 10248) stores type-21 device rows: name pointer at `+0x1c`, seven
+  signed attack values at `+0x20..+0x2d`, three `lsd.tr2` row IDs at
+  `+0x3e/+0x40/+0x42`.
+- `god_g998_Result.res` and `god_g999_Base.res` group 2 `lsd.tr2` share the
+  same 202-row nine-column table. Result group 2 also has localized
+  `data-GameData-game-db-lsd-Tr2-lsd_str.tr2` descriptions keyed by device
+  article ID. Result/Base entries inside patched envelopes can use inline
+  selectors that resolve through the Pres master link.

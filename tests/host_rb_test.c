@@ -19,6 +19,22 @@ int main(void)
     if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
     uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
     if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
+    RbLsdChoice *lsd_choices = NULL; unsigned lsd_count = 0;
+    if (!rb_game_lsd_devices(&g, &lsd_choices, &lsd_count, err, sizeof(err)) || lsd_count < 100) {
+        printf("lsd list fail: %s\n", err); return 1;
+    }
+    const RbLsdChoice *c7771 = NULL;
+    for (unsigned i = 0; i < lsd_count; ++i) if (lsd_choices[i].id == 7771) c7771 = &lsd_choices[i];
+    if (!c7771 || c7771->effect_count != 1 || c7771->effect_id[0] != 21 ||
+        c7771->device.effects[0].efficacy_id != 13 || c7771->device.effects[0].efficacy_param != 110) {
+        printf("lsd stock device mismatch\n"); return 1;
+    }
+    rb_game_lsd_devices_free(lsd_choices);
+    uint16_t lsd_initial[2] = {0, 0};
+    if (!rb_game_mission_lsd(&g, 21279, lsd_initial, err, sizeof(err)) ||
+        lsd_initial[0] != 10192 || lsd_initial[1] != 10190) {
+        printf("lsd mission lookup mismatch %u %u\n", lsd_initial[0], lsd_initial[1]); return 1;
+    }
     RbEdit edits[3]; memset(edits, 0, sizeof(edits));
     RbEdit *e = &edits[0];
     e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
@@ -40,9 +56,11 @@ int main(void)
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 12, 0, &cls, 1);
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 13, 0, &num, 1);
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 14, 0, "FIX_Enemy_Entry_0008", 21);
+    e->lsd_dirty = 1; e->lsd_device[0] = 7771; e->lsd_device[1] = 0;
 
     RbEdit *c = &edits[1];
     c->id = 30562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
+    c->time = 2400; c->field = 13;
     copy_mission_strings(k, 562, c);
     snprintf(c->str[0][0], rb_string_caps[0], "Cloned Whetstone");
     snprintf(c->str[1][0], rb_string_caps[0], "Clone de Whetstone");
@@ -54,6 +72,11 @@ int main(void)
     rb_override_set(c, RB_TAB_EN_BASE, en.ids[0], 4, 0, chp, 4);
     uint8_t cnum = 1;
     rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 13, 0, &cnum, 1);
+    c->lsd_dirty = 1; c->lsd_custom[0] = 1; c->lsd_device[1] = 0;
+    for (int i = 0; i < 7; ++i) c->lsd[0].attack[i] = (int16_t)((i < 3) ? (10 * (i + 1)) : 0);
+    c->lsd[0].effect_count = 2;
+    c->lsd[0].effects[0] = (RbLsdEffect){0, 120, 13, 150, 2, -1, 0, 0, 100, 0};
+    c->lsd[0].effects[1] = (RbLsdEffect){300, 60, 12, 170, 2, -1, 4, 0, 75, 0};
     rb_game_enemies_free(&en);
 
     /* Cross-module class replacement/deletion, explicit spawn deletion and BGM replacement. */
@@ -61,10 +84,13 @@ int main(void)
     f->id = 21128; f->kst_dirty = 0; f->enemy_dirty = 1;
     f->time = 1801; f->type = 1; f->variant = 4; f->rank = 15; f->field = 4;
     copy_mission_strings(k, 21128, f);
-    f->class_op_count = 2;
+    f->class_op_count = 3;
     f->class_ops[0] = (RbClassOp){1, 6, 562, 3};
     f->class_ops[1] = (RbClassOp){2, 4, 0, 0};
+    f->class_ops[2] = (RbClassOp){3, 0, 562, 2};
     f->deleted_quests[6] = 1;
+    uint8_t add_class = 9;
+    rb_override_set(f, RB_TAB_QUEST_FLOW, 1, 12, 0, &add_class, 1);
     f->bgm_dirty = 1;
     for (int i = 0; i < 5; ++i) f->bgm[i] = (uint16_t)(10 + i);
 

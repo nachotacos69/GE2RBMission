@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.05` is a standalone PS Vita homebrew editor for the North American
+Build `00.06` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.05.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.06.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -33,7 +33,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.05)
+### Mission Order browser (v00.06)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -63,26 +63,50 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
 - Time, rank/difficulty and field ID are adjustable with Left/Right. Changing
   rank on a normal mission also updates its Mission Order category (`+0xf0`);
   hidden continuation categories (241–254) are preserved.
-- **Enemies**: roster list with HP/limit/status. **Cross** edits stats and
-  localized display names (3 bars); **Square** opens the donor enemy database
-  and replaces the class (all class TR2 tables plus donor model and
-  `state_meta_info.emi` are imported and remapped to the target class slot);
-  **Triangle** deletes the class together with every `quest_flow` spawn row
-  that uses it, remapping the remaining class IDs and wave references;
-  **L trigger** restores the original class. Duplicate behavior names in the
-  final roster are rejected at build time.
-- **Spawns (`quest_flow.tr2`)**: browse rows, **Cross** edits fields and spawn
-  volumes from `geometry_volume.gmvl`; **Triangle** deletes the selected
-  spawn row (later prerequisite references to it are cleared); **Square**
-  restores explicitly deleted spawn rows. Deleted rows and remapped class IDs
-  are shown in the live preview.
+- **Enemies**: the mission roster and the donor enemy database are sorted by
+  `MS_...` model order (for example `MS_012N_caligula`); Up/Down selects,
+  **L/R** (shoulder or d-pad) pages, and the list shows live replacement,
+  added and deleted state. **Cross** inspects stats and edits localized display
+  names (3 bars); **Square** opens the donor enemy database and replaces the
+  selected class (all class TR2 tables plus donor model and
+  `state_meta_info.emi` are imported into the target slot); **Select** adds a
+  whole donor class as a new roster entry; **Triangle** deletes the class with
+  every `quest_flow` spawn row that uses it, remaps remaining class IDs and
+  wave `enemy_entry_table` references, or restores a deleted class. Controlled
+  additions can grow the roster beyond nine classes up to the 12-class limit.
+  Duplicate final behavior names are rejected at build time.
+- **Cross-field enemies**: when a replaced/added class comes from another map,
+  the imported model archive's `Zako.fpth`/`Boss.fpth`/`Common.fpth`/
+  `WaniAngry.fpth` routes and `PointNameList_tbl` patrol/feeding `.stbl`
+  payloads are rewritten to the destination field's assets (cached from the
+  modules belonging to that field). The target module keeps its own field
+  assets.
+- **Link Support Devices**: two mission slots (`mission.kst` row `+0xec` and
+  `+0xee`) can be set to none, any stock device article from
+  `article_nodbg.kst`, or a custom device. A custom device edits seven attack
+  percentages, one to three effects (start, duration, efficacy ID/parameter,
+  target ID/parameter, condition ID/parameter, probability) and is validated
+  against the PCSE00789 ranges. Build assigns free stock article IDs and
+  private `lsd.tr2` rows, extends `article_nodbg.kst` and `lsd_str.tr2` in all
+  three locales, updates both Result and Base `lsd.tr2` copies, and updates the
+  mission KST row.
+- **Spawns (`quest_flow.tr2`)**: browse rows, **Cross** edits fields with
+  legal choice lists for conditions/states/booleans, an MS_ model-ordered
+  spawn-class picker and a `geometry_volume.gmvl` volume picker; timer fields
+  are checked against the mission timer. **Triangle** deletes the selected
+  spawn row (later prerequisite references to it are cleared and remaining
+  rows/prerequisites are renumbered/remapped); **Square** restores explicitly
+  deleted spawn rows. Deleted rows and remapped class IDs are shown in the
+  live preview. Build rejects invalid rule values, missing classes/volumes and
+  missions that would lose every goal/spawn row.
 - **BGM**: five `FieldBgm_tbl` track slots are shown per mission; Left/Right
   steps the track ID, **Cross** opens the 307-track `GameBgm_tbl` picker,
   **Triangle** previews via `sceAtrac`, and the chosen IDs are written back
   into the mission module group-5 `FieldBgm_tbl` on build.
 - Mission editor **Start** saves the draft to
-  `ux0:data/GE2RBMission/project.bin` format 03 (older format 02 projects are
-  migrated automatically on load).
+  `ux0:data/GE2RBMission/project.bin` format 04 (older format 02/03 projects
+  are migrated automatically on load). Format 04 adds expanded class ops
+  (12 slots) and per-mission Link Support Device slots/custom device data.
 
 ### Build and repack
 
@@ -92,14 +116,23 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   previous rePatch output; publication happens only after verification, then
   a result screen reports success/failure, draft count and elapsed time.
 - Rebuilds localized `mission.kst`, `en_base.tr2` (plus display names),
-  class tables, roster/model/Smi imports, `quest_flow.tr2` deletions/remaps,
-  `FieldBgm_tbl`, `source_code_text.tr2` category labels, the Result module's
-  copied `mission.kst`, and the parent chain (`default_db.res ->
-  god_g999_Base.res -> god_game.res -> god_menu.res -> system_update.res`)
-  into `ux0:rePatch/PCSE00789/patch.rdp` and `system_update.res`.
-- Custom clones still use isolated donor-copied modules named
-  `<ID>_<FIELD>_CustomNN`, linked through free `god_game.res` group-0 slots
-  and appended `MissionModuleID_tbl` entries.
+  class tables, roster/model/Smi imports, model route/patrol adaptation,
+  `quest_flow.tr2` deletions/remaps, `FieldBgm_tbl`, `source_code_text.tr2`
+  category labels, Link Support Device `lsd.tr2`/`article_nodbg.kst`/
+  `lsd_str.tr2`, the Result module's copied `mission.kst`, and the parent
+  chain (`default_db.res -> god_g999_Base.res -> god_game.res ->
+  god_menu.res -> system_update.res`) into
+  `ux0:rePatch/PCSE00789/patch.rdp` and `system_update.res`.
+- Custom clones use isolated donor-copied modules named
+  `<clone ID>_<field>_CustomNN` (for example `30562_Park_Custom01.res`),
+  linked through free `god_game.res` group-0 slots and appended
+  `MissionModuleID_tbl` entries. The donor identifier is rewritten in place
+  in the module directory and embedded TR2 labels. Clone modules also get
+  `Version_str = "4\0"`, `Parameter_tbl[0]` synchronized to the edit timer
+  and `EventScript_tbl = 0xffffffff`; clone KST rows clear donor prerequisite,
+  event-flag and continuation fields, and `mission_dlc_ext.tr2` receives a
+  fresh version 4/type 7 row with `default_dlc.res` relinked through
+  `god_menu.res`.
 - Map preview UVs now use exact 384x96 tile pixel fractions on the
   2048x1024 `Base_Mission_Wallpaper.gxt` atlas (one banner per mission,
   mapped with the decompiled `get_mission_graph_index` switch).
@@ -131,27 +164,31 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.05.vpk`, `data/*` (including `missionorder.self` and
+`GE2RBMission-00.06.vpk`, `data/*` (including `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
 
 - `catalog.vcat` format 02 contains all 955 missions × 3 locales including
   `mission.kst` row `+0xf0` category/rank used by the Mission Order screens.
-- Clones use isolated donor copies with identifiers `<ID>_<FIELD>_CustomNN`;
-  up to the 13 unused `god_game.res` module slots can be assigned in one
-  project, subject to each slot's name-buffer capacity (longest stock slot
-  names hold 34 characters).
-- Enemy replacement imports the donor class tables plus its model archive and
-  `state_meta_info.emi`; donor model route/point resources are preserved as
-  embedded in the model archive.
+- Clones use isolated donor copies with identifiers
+  `<clone ID>_<field>_CustomNN`; up to the unused `god_game.res` module slots
+  can be assigned in one project, subject to each slot's name-buffer capacity
+  (longest stock slot names hold 34 characters).
+- Enemy replacement/addition imports the donor class tables plus its model
+  archive and `state_meta_info.emi`; cross-field models have their route and
+  patrol/feeding payloads adapted to destination field assets.
+- Link Support Device custom rows are appended with IDs above the stock 202
+  `lsd.tr2` rows and use free stock article IDs below the current KST maximum;
+  device descriptions use a fixed "Custom Link Support Device." string.
 - Enemy icon IDs are displayed as slots; the dedicated enemy icon texture atlas
   was not located in the current PCSE00789 resource set.
-- Survival continuation chain editing is not exposed; clone rows preserve
-  donor continuation fields.
+- Survival continuation chain editing is not exposed; clone rows clear donor
+  continuation fields rather than creating chains.
 - Physical Vita gameplay of compiled rePatch output remains unverified; host
   validation of the 3-locale KST/TR2/custom-module repack, cross-module class
-  replacement/deletion, spawn deletion/remap, BGM `FieldBgm_tbl` replacement
+  replacement/addition/deletion, field route adaptation, spawn deletion/remap,
+  BGM `FieldBgm_tbl` replacement, Link Support Device stock/custom resources
   and Result KST sync is in `tests/host_validate.py` plus
   `tests/host_rb_test.c`, and read-only format tests are in
   `tests/test_ge2rb_formats.py`.

@@ -16,7 +16,7 @@
 #define RB_MAX_OVERRIDES 64
 #define RB_OVERRIDE_BYTES 40
 #define RB_TABLE_COUNT 13
-#define RB_MAX_CLASS_OPS 9
+#define RB_MAX_CLASS_OPS 12
 
 enum {
     RB_TAB_EN_BASE = 0, RB_TAB_EN_ATK, RB_TAB_EN_DEF, RB_TAB_EN_HIT_ATK,
@@ -38,6 +38,27 @@ typedef struct {
     uint16_t donor_mission;  /* enemies.vdb donor mission ID */
     uint16_t donor_class;    /* enemies.vdb class ID */
 } RbClassOp;
+
+/* Mission Link Support Device (article + lsd.tr2 effect row). */
+typedef struct {
+    int16_t start_time;
+    int16_t duration_time;   /* -1 = unlimited */
+    int16_t efficacy_id;
+    int16_t efficacy_param;
+    int16_t target_id;
+    int16_t target_param;
+    int16_t condition_id;
+    int16_t condition_param;
+    uint8_t probability;
+    uint8_t reserved;
+} RbLsdEffect;
+
+typedef struct {
+    int16_t attack[7];
+    RbLsdEffect effects[3];
+    uint8_t effect_count;
+    uint8_t reserved;
+} RbLsdDevice;
 
 /* Editable mission draft. Strings are UTF-8 and limited to the capacities
  * copied by godDB_copyMissionFromDB: title 64, briefing 800, labels 80. */
@@ -61,6 +82,11 @@ typedef struct {
     uint8_t bgm_dirty;
     uint16_t bgm[5];
     uint8_t deleted_quests[256];
+    uint8_t lsd_dirty;       /* apply lsd_device / custom device to KST +0xec/+0xee */
+    uint8_t lsd_custom[2];   /* slot 0/1 uses custom device below */
+    uint8_t lsd_pad;
+    uint16_t lsd_device[2];  /* stock article IDs when lsd_custom[slot] == 0 */
+    RbLsdDevice lsd[2];
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)
@@ -126,6 +152,7 @@ const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
                         char *scratch, size_t scratch_size);
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
                   const uint16_t *clone_module_refs,
+                  const uint16_t *lsd_device_overrides,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
                   char *error, size_t error_cap);
 void rb_kst_free_outputs(uint8_t *out[RB_LOCALES]);

@@ -22,10 +22,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.05"
+#define BUILD_VERSION "00.06"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -90,7 +91,8 @@ static const char *const ge2rb_rank_names[4] = {
 };
 
 enum { ED_TITLE, ED_DESC, ED_FIELDNAME, ED_OBJECTIVE, ED_CONTEXT,
-       ED_TIME, ED_RANK, ED_FIELD, ED_ENEMIES, ED_SPAWNS, ED_ENEMYDB, ED_AUDIO, ED_COUNT };
+       ED_TIME, ED_RANK, ED_FIELD, ED_ENEMIES, ED_SPAWNS, ED_LINKSUPPORT,
+       ED_ENEMYDB, ED_AUDIO, ED_COUNT };
 static unsigned editor_row;
 
 static uint32_t poll_pressed(void)
@@ -229,12 +231,33 @@ typedef struct {
     char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
     RbOverride overrides[RB_MAX_OVERRIDES];
 } RbEdit02;
+typedef struct {
+    uint16_t id;
+    uint16_t donor;
+    uint8_t is_clone;
+    uint8_t kst_dirty;
+    uint8_t meta_dirty;
+    uint8_t enemy_dirty;
+    uint16_t time;
+    uint8_t type, variant, rank, field;
+    uint8_t enemy_count;
+    uint8_t override_count;
+    uint8_t reserved[2];
+    char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+    RbOverride overrides[RB_MAX_OVERRIDES];
+    RbClassOp class_ops[9];
+    uint8_t class_op_count;
+    uint8_t bgm_dirty;
+    uint16_t bgm[5];
+    uint8_t deleted_quests[256];
+} RbEdit03;
 static bool save_project(void)
 {
     size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
     uint8_t *buf = calloc(1, total);
     if (!buf) return false;
-    memcpy(buf, "GE2RBD03", 8);
+    memcpy(buf, "GE2RBD04", 8);
     buf[8] = 1;
     buf[12] = (uint8_t)edit_count; buf[13] = (uint8_t)(edit_count >> 8);
     buf[14] = (uint8_t)(edit_count >> 16); buf[15] = (uint8_t)(edit_count >> 24);
@@ -251,14 +274,42 @@ static void load_project(void)
     long sz = ftell(f); rewind(f);
     uint8_t hdr[16];
     if (sz < 16 || fread(hdr, 1, 16, f) != 16) { fclose(f); return; }
-    bool old_format = !memcmp(hdr, "GE2RBD02", 8);
-    bool new_format = !memcmp(hdr, "GE2RBD03", 8);
-    if (!old_format && !new_format) { fclose(f); return; }
+    bool format02 = !memcmp(hdr, "GE2RBD02", 8);
+    bool format03 = !memcmp(hdr, "GE2RBD03", 8);
+    bool format04 = !memcmp(hdr, "GE2RBD04", 8);
+    if (!format02 && !format03 && !format04) { fclose(f); return; }
     unsigned count = hdr[12] | (unsigned)hdr[13] << 8 | (unsigned)hdr[14] << 16 | (unsigned)hdr[15] << 24;
     if (count > RB_MAX_EDITS) { fclose(f); return; }
-    if (new_format) {
+    if (format04) {
         if (sz != (long)(16 + (size_t)count * sizeof(RbEdit))) { fclose(f); return; }
         if (count && fread(edits, sizeof(RbEdit), count, f) != count) { fclose(f); return; }
+    } else if (format03) {
+        if (sz != (long)(16 + (size_t)count * sizeof(RbEdit03))) { fclose(f); return; }
+        RbEdit03 *old = calloc(count ? count : 1, sizeof(*old));
+        if (!old) { fclose(f); return; }
+        if (count && fread(old, sizeof(RbEdit03), count, f) != count) { free(old); fclose(f); return; }
+        for (unsigned i = 0; i < count; ++i) {
+            memset(&edits[i], 0, sizeof(edits[i]));
+            edits[i].id = old[i].id; edits[i].donor = old[i].donor;
+            edits[i].is_clone = old[i].is_clone; edits[i].kst_dirty = old[i].kst_dirty;
+            edits[i].meta_dirty = old[i].meta_dirty; edits[i].enemy_dirty = old[i].enemy_dirty;
+            edits[i].time = old[i].time;
+            edits[i].type = old[i].type; edits[i].variant = old[i].variant;
+            edits[i].rank = old[i].rank; edits[i].field = old[i].field;
+            edits[i].enemy_count = old[i].enemy_count;
+            edits[i].override_count = old[i].override_count;
+            memcpy(edits[i].reserved, old[i].reserved, sizeof(edits[i].reserved));
+            memcpy(edits[i].str, old[i].str, sizeof(edits[i].str));
+            memcpy(edits[i].enemy, old[i].enemy, sizeof(edits[i].enemy));
+            memcpy(edits[i].overrides, old[i].overrides, sizeof(edits[i].overrides));
+            edits[i].class_op_count = old[i].class_op_count <= RB_MAX_CLASS_OPS ? old[i].class_op_count : 0;
+            memcpy(edits[i].class_ops, old[i].class_ops, old[i].class_op_count <= RB_MAX_CLASS_OPS ? old[i].class_op_count * sizeof(RbClassOp) : 0);
+            edits[i].bgm_dirty = old[i].bgm_dirty;
+            memcpy(edits[i].bgm, old[i].bgm, sizeof(edits[i].bgm));
+            memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
+        }
+        free(old);
+        log_write("Migrated %u drafts from project format 03 to 04", count);
     } else {
         if (sz != (long)(16 + (size_t)count * sizeof(RbEdit02))) { fclose(f); return; }
         RbEdit02 *old = calloc(count ? count : 1, sizeof(*old));
@@ -279,11 +330,11 @@ static void load_project(void)
             memcpy(edits[i].overrides, old[i].overrides, sizeof(edits[i].overrides));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 02 to 03", count);
+        log_write("Migrated %u drafts from project format 02 to 04", count);
     }
     fclose(f);
     edit_count = count;
-    bool migrated = old_format;
+    bool migrated = !format04;
     for (unsigned i = 0; i < edit_count; ++i) {
         edits[i].str[0][0][RB_MAX_STR - 1] = 0;
         for (int l = 0; l < RB_LOCALES; ++l)
@@ -300,9 +351,16 @@ static void load_project(void)
         if (edits[i].class_op_count > RB_MAX_CLASS_OPS) edits[i].class_op_count = 0;
         for (int ci = 0; ci < edits[i].class_op_count; ++ci) {
             RbClassOp *op = &edits[i].class_ops[ci];
-            if (op->action > 2 || op->target > 9) op->action = 0;
+            if (op->action > 3 || (op->action != 3 && (!op->target || op->target > 9))) op->action = 0;
         }
         edits[i].bgm_dirty = edits[i].bgm_dirty ? 1 : 0;
+        edits[i].lsd_dirty = edits[i].lsd_dirty ? 1 : 0;
+        for (int s = 0; s < 2; ++s) {
+            edits[i].lsd_custom[s] = edits[i].lsd_custom[s] ? 1 : 0;
+            if (edits[i].lsd[s].effect_count > 3) edits[i].lsd[s].effect_count = 0;
+            edits[i].lsd[s].reserved = 0;
+            for (int e = 0; e < 3; ++e) edits[i].lsd[s].effects[e].reserved = 0;
+        }
         if (!edits[i].reserved[0] && !edits[i].is_clone) {
             const RcMission *cm = rc_find(&catalog, edits[i].id);
             if (cm) edits[i].reserved[0] = cm->category;
@@ -417,6 +475,7 @@ static const char *editor_field_label(unsigned row)
     case ED_FIELD: return "Field ID";
     case ED_ENEMIES: return "Enemies / stats / localized names";
     case ED_SPAWNS: return "Spawns (quest_flow.tr2)";
+    case ED_LINKSUPPORT: return "Link Support Device (2 slots)";
     case ED_ENEMYDB: return "Enemy database";
     case ED_AUDIO: return "Mission BGM slots / preview";
     default: return "";
@@ -587,6 +646,33 @@ static bool reload_encounter(RbEncounter *enc, uint16_t mission_id, const RbEdit
     rb_game_encounter_apply_view(enc, edit);
     return true;
 }
+static bool refresh_encounter_table(RbEncounter *enc, int k, const RbEdit *edit,
+                                    char *err, size_t errcap)
+{
+    if (!enc->tab[k].present) return true;
+    RbOverride filtered[RB_MAX_OVERRIDES];
+    unsigned n = 0;
+    for (unsigned i = 0; i < edit->override_count && n < RB_MAX_OVERRIDES; ++i) {
+        const RbOverride *ov = &edit->overrides[i];
+        if (ov->table != k || !ov->size) continue;
+        if (rb_tr2_row_index(&enc->tab[k].tr2, ov->row) < 0) continue;
+        filtered[n++] = *ov;
+    }
+    uint8_t *data = malloc(enc->tab[k].size ? enc->tab[k].size : 1);
+    if (!data) { snprintf(err, errcap, "Out of memory"); return false; }
+    memcpy(data, enc->tab[k].data, enc->tab[k].size);
+    size_t size = enc->tab[k].size;
+    if (n && !rb_tr2_apply_overrides(&data, &size, k, filtered, n, err, errcap)) {
+        free(data); return false;
+    }
+    if (!rb_tr2_parse(data, size, &enc->tab[k].tr2)) {
+        free(data); snprintf(err, errcap, "Cannot parse refreshed table"); return false;
+    }
+    free(enc->tab[k].data);
+    enc->tab[k].data = data;
+    enc->tab[k].size = size;
+    return true;
+}
 static bool cell_u32(const RbTr2 *t, int col, uint32_t row, unsigned off, uint32_t *out)
 {
     uint32_t len = 0;
@@ -625,13 +711,27 @@ static bool number_prompt(const char *title, uint32_t current, uint32_t *out)
     *out = (uint32_t)value;
     return true;
 }
+static bool signed_number_prompt(const char *title, int current, int *out)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "%d", current);
+    if (!keyboard(title, text, sizeof(text), false)) return false;
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (end == text || (end && *end) || value < -32768 || value > 32767) {
+        snprintf(status, sizeof(status), "Invalid number: %s", text);
+        return false;
+    }
+    *out = (int)value;
+    return true;
+}
 static void open_enemy_db_screen(void)
 {
     if (!enemy_db_load()) { snprintf(status, sizeof(status), "Missing data/enemies.vdb"); return; }
     unsigned total = enemy_db_count(), sel = 0, scroll = 0;
     for (;;) {
         ui_begin();
-        ui_text_box(28, 14, 900, 30, 23, GOLD, "Enemy database — donor classes");
+        ui_text_box(28, 14, 900, 30, 23, GOLD, "Enemy database — sorted by MS_ model");
         char head[180];
         snprintf(head, sizeof(head), "%u unique enemy classes across all PCSE00789 mission modules", total);
         ui_text_box(28, 44, 900, 22, 15, MUTED, head);
@@ -643,16 +743,16 @@ static void open_enemy_db_screen(void)
             if (!e) continue;
             int y = 72 + (int)r * 38;
             ui_fill(24, y, 912, 34, scroll + r == sel ? SELECTED : PANEL);
-            char line[240];
-            snprintf(line, sizeof(line), "D%-5u C%d  %-22s  %-16s HP %u  lim %u  fam %u  field %u",
-                     e->donor, e->class_id, e->display, e->model, e->hp[0], e->limit, e->family, e->field);
+            char line[260];
+            snprintf(line, sizeof(line), "%-22s %-20s D%-5u C%-2u HP %-7u fam %-3u",
+                     e->model, e->display, e->donor, e->class_id, e->hp[0], e->family);
             ui_text_box(34, y + 7, 894, 24, 16, TEXT, line);
         }
         if (total) {
             const RbEnemyRecord *e = enemy_db_at(sel);
             char detail[260];
-            snprintf(detail, sizeof(detail), "Internal %s | HP %u/%u/%u/%u | genus %u | behavior %s",
-                     e->behavior, e->hp[0], e->hp[1], e->hp[2], e->hp[3], e->genus, e->behavior);
+            snprintf(detail, sizeof(detail), "Internal %s | HP %u/%u/%u/%u | limit %u | genus %u | field %u",
+                     e->behavior, e->hp[0], e->hp[1], e->hp[2], e->hp[3], e->limit, e->genus, e->field);
             ui_text_box(28, 462, 900, 22, 15, ACCENT, detail);
         }
         ui_text_box(28, 494, 900, 24, 16, GOLD, "Up/Down browse   L/R jump 50   Circle back");
@@ -661,62 +761,75 @@ static void open_enemy_db_screen(void)
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
         if (p & SCE_CTRL_DOWN) { if (sel + 1 < total) ++sel; }
-        if (p & SCE_CTRL_LEFT) sel = sel > 50 ? sel - 50 : 0;
-        if (p & SCE_CTRL_RIGHT) { sel += 50; if (sel >= total) sel = total ? total - 1 : 0; }
+        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) sel = sel > 50 ? sel - 50 : 0;
+        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += 50; if (sel >= total) sel = total ? total - 1 : 0; }
         if (p & SCE_CTRL_CIRCLE) return;
     }
 }
 
-static int open_enemy_db_pick(void)
+/* Returns -2 to restore the current class, -1 to cancel, or a donor record index. */
+static int open_enemy_db_pick(const char *title, bool allow_restore)
 {
     if (!enemy_db_load()) { snprintf(status, sizeof(status), "Missing data/enemies.vdb"); return -1; }
     unsigned total = enemy_db_count(), sel = 0, scroll = 0;
     if (!total) { snprintf(status, sizeof(status), "Enemy database is empty."); return -1; }
+    unsigned rows = total + (allow_restore ? 1 : 0);
     for (;;) {
         ui_begin();
-        ui_text_box(28, 12, 900, 30, 22, GOLD, "Enemy database — choose replacement class");
-        ui_text_box(28, 42, 900, 22, 15, MUTED, "The selected donor class replaces the target class behavior, tables, model and Smi resources.");
+        ui_text_box(28, 12, 900, 30, 22, GOLD, title ? title : "Enemy database — choose donor class");
+        ui_text_box(28, 42, 900, 22, 15, MUTED, "Sorted by MS_ model. Cross applies the highlighted choice; Circle cancels.");
         unsigned page = 10;
         if (sel < scroll) scroll = sel;
         if (sel >= scroll + page) scroll = sel - page + 1;
-        for (unsigned r = 0; r < page && scroll + r < total; ++r) {
-            const RbEnemyRecord *e = enemy_db_at(scroll + r);
-            if (!e) continue;
-            int y = 72 + (int)r * 36;
-            ui_fill(24, y, 912, 32, scroll + r == sel ? SELECTED : PANEL);
-            char line[240];
-            snprintf(line, sizeof(line), "D%-5u C%-2u %-22s  %-16s  HP %-7u fam %-3u field %u",
-                     e->donor, e->class_id, e->display, e->model, e->hp[0], e->family, e->field);
-            ui_text_box(34, y + 6, 894, 22, 16, TEXT, line);
+        for (unsigned r = 0; r < page && scroll + r < rows; ++r) {
+            unsigned idx = scroll + r;
+            int y = 72 + (int)r * 35;
+            ui_fill(24, y, 912, 31, idx == sel ? SELECTED : PANEL);
+            char line[280];
+            if (allow_restore && idx == 0) {
+                snprintf(line, sizeof(line), "[Restore original class and discard its replacement/deletion]");
+            } else {
+                const RbEnemyRecord *e = enemy_db_at(idx - (allow_restore ? 1 : 0));
+                if (!e) continue;
+                snprintf(line, sizeof(line), "%-22s %-20s D%-5u C%-2u HP %-7u fam %-3u fld %u",
+                         e->model, e->display, e->donor, e->class_id, e->hp[0], e->family, e->field);
+            }
+            ui_text_box(34, y + 5, 894, 22, 16, TEXT, line);
         }
-        const RbEnemyRecord *e = enemy_db_at(sel);
-        if (e) {
-            char detail[240];
+        unsigned di = allow_restore ? (sel > 0 ? sel - 1 : 0) : sel;
+        const RbEnemyRecord *e = enemy_db_at(di);
+        if (e && !(allow_restore && sel == 0)) {
+            char detail[260];
             snprintf(detail, sizeof(detail), "Internal %s | HP %u/%u/%u/%u | limit %u | genus %u",
                      e->behavior, e->hp[0], e->hp[1], e->hp[2], e->hp[3], e->limit, e->genus);
-            ui_text_box(28, 448, 900, 22, 15, ACCENT, detail);
+            ui_text_box(28, 450, 900, 22, 15, ACCENT, detail);
         }
-        ui_text_box(28, 478, 900, 24, 16, GOLD, "Up/Down choose donor   L/R jump 50   Cross apply replacement   Circle cancel");
-        ui_text_box(28, 510, 900, 22, 15, TEXT, status);
+        ui_text_box(28, 480, 900, 24, 16, GOLD, "Up/Down choose   L/R jump 50   Cross apply   Circle cancel");
+        ui_text_box(28, 512, 900, 22, 15, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
-        if (p & SCE_CTRL_DOWN) { if (sel + 1 < total) ++sel; }
-        if (p & SCE_CTRL_LEFT) sel = sel > 50 ? sel - 50 : 0;
-        if (p & SCE_CTRL_RIGHT) { sel += 50; if (sel >= total) sel = total - 1; }
-        if (p & SCE_CTRL_CROSS) return (int)sel;
+        if (p & SCE_CTRL_DOWN) { if (sel + 1 < rows) ++sel; }
+        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) sel = sel > 50 ? sel - 50 : 0;
+        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += 50; if (sel >= rows) sel = rows - 1; }
+        if (p & SCE_CTRL_CROSS) {
+            if (allow_restore && sel == 0) return -2;
+            return (int)(sel - (allow_restore ? 1 : 0));
+        }
         if (p & SCE_CTRL_CIRCLE) return -1;
     }
 }
 
 static const RbClassOp *class_op_find(const RbEdit *e, unsigned target)
 {
+    if (!target) return NULL;
     for (unsigned i = 0; i < e->class_op_count; ++i)
         if (e->class_ops[i].action && e->class_ops[i].target == target) return &e->class_ops[i];
     return NULL;
 }
 static void class_op_clear(RbEdit *e, unsigned target)
 {
+    if (!target) return;
     for (unsigned i = 0; i < e->class_op_count; ) {
         if (e->class_ops[i].target == target) {
             for (unsigned j = i; j + 1 < e->class_op_count; ++j) e->class_ops[j] = e->class_ops[j + 1];
@@ -726,13 +839,24 @@ static void class_op_clear(RbEdit *e, unsigned target)
 }
 static bool class_op_set(RbEdit *e, uint8_t action, uint8_t target, uint16_t donor_mission, uint16_t donor_class)
 {
-    class_op_clear(e, target);
+    if (action != 3) class_op_clear(e, target);
     if (e->class_op_count >= RB_MAX_CLASS_OPS) return false;
     RbClassOp *op = &e->class_ops[e->class_op_count++];
     memset(op, 0, sizeof(*op));
-    op->action = action; op->target = target;
+    op->action = action; op->target = action == 3 ? 0 : target;
     op->donor_mission = donor_mission; op->donor_class = donor_class;
     return true;
+}
+static void class_op_remove_add(RbEdit *e, unsigned ordinal)
+{
+    unsigned seen = 0;
+    for (unsigned i = 0; i < e->class_op_count; ++i) {
+        if (e->class_ops[i].action != 3) continue;
+        if (seen++ != ordinal) continue;
+        for (unsigned j = i; j + 1 < e->class_op_count; ++j) e->class_ops[j] = e->class_ops[j + 1];
+        --e->class_op_count;
+        return;
+    }
 }
 static unsigned spawn_rows_for_class(const RbEncounter *enc, unsigned class_id)
 {
@@ -749,6 +873,102 @@ static unsigned spawn_rows_for_class(const RbEncounter *enc, unsigned class_id)
 }
 
 static void open_enemy_class_detail(RbEnemies *en, unsigned row);
+typedef struct {
+    uint8_t kind;          /* 0 base/kept class, 1 donor replacement/add, 2 deleted target */
+    uint8_t old_class;     /* original target class ID (for base/replaced/deleted) */
+    uint8_t dest_id;       /* effective 1-based class ID for base/replaced/added */
+    uint8_t add_ordinal;
+    uint16_t donor_mission, donor_class;
+    int en_row;            /* original RbEnemies row for base/deleted target */
+    char internal[64];
+    char display[64];
+    char model[64];
+} EnemyListEntry;
+
+static int enemy_entry_cmp(const void *a, const void *b)
+{
+    const EnemyListEntry *x = a, *y = b;
+    int c = strcasecmp(x->model, y->model);
+    if (c) return c;
+    c = strcasecmp(x->display, y->display);
+    if (c) return c;
+    if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+    if (x->old_class != y->old_class) return x->old_class < y->old_class ? -1 : 1;
+    return 0;
+}
+
+static int find_en_row(const RbEnemies *en, unsigned class_id)
+{
+    for (unsigned r = 0; r < en->rows; ++r) if (en->ids[r] == class_id) return (int)r;
+    return -1;
+}
+
+static unsigned build_enemy_entries(const RbEnemies *en, const RbEdit *edit,
+                                    EnemyListEntry *entries, unsigned cap,
+                                    char *err, size_t errcap)
+{
+    RbClassOption opts[RB_MAX_ENEMIES + 6];
+    unsigned nopt = 0;
+    unsigned count = 0;
+    uint16_t mission = edit->is_clone && edit->donor ? edit->donor : edit->id;
+    bool opts_ok = rb_game_class_options(&game, mission, edit, opts, RB_MAX_ENEMIES, &nopt, err, errcap);
+    if (opts_ok) {
+        unsigned add_seen = 0;
+        for (unsigned i = 0; i < nopt && count < cap; ++i) {
+            EnemyListEntry *e = &entries[count++];
+            memset(e, 0, sizeof(*e));
+            e->kind = opts[i].kind ? 1 : 0;
+            e->old_class = opts[i].old_class;
+            e->dest_id = (uint8_t)(i + 1);
+            e->donor_mission = opts[i].donor_mission;
+            e->donor_class = opts[i].donor_class;
+            snprintf(e->internal, sizeof(e->internal), "%s", opts[i].internal);
+            snprintf(e->display, sizeof(e->display), "%s", opts[i].display);
+            snprintf(e->model, sizeof(e->model), "%s", opts[i].model);
+            int r = e->old_class ? find_en_row(en, e->old_class) : -1;
+            e->en_row = r;
+            if (opts[i].kind == 1 && !opts[i].old_class) e->add_ordinal = add_seen++;
+            if (r >= 0 && opts[i].kind == 0) {
+                for (int l = 0; l < RB_LOCALES; ++l)
+                    if (edit->enemy_count > (unsigned)r) {
+                        snprintf(e->display, sizeof(e->display), "%s", edit->enemy[r][0]);
+                        break;
+                    }
+            }
+        }
+    } else {
+        for (unsigned r = 0; r < en->rows && count < cap; ++r) {
+            EnemyListEntry *e = &entries[count++];
+            memset(e, 0, sizeof(*e));
+            e->kind = 0; e->old_class = (uint8_t)en->ids[r]; e->dest_id = (uint8_t)(r + 1);
+            e->en_row = (int)r;
+            snprintf(e->internal, sizeof(e->internal), "%s", en->internal[r]);
+            snprintf(e->display, sizeof(e->display), "%s",
+                     r < edit->enemy_count ? edit->enemy[r][0] : en->display[r][0]);
+            snprintf(e->model, sizeof(e->model), "%s", en->model[r]);
+        }
+    }
+    /* Keep deleted original classes visible/listable so they can be restored. */
+    for (unsigned r = 0; r < en->rows && count < cap; ++r) {
+        unsigned cid = en->ids[r];
+        const RbClassOp *op = class_op_find(edit, cid);
+        bool deleted = op && op->action == 2;
+        bool present = false;
+        for (unsigned i = 0; i < count; ++i)
+            if (entries[i].old_class == cid && entries[i].kind != 2) present = true;
+        if (!deleted || present) continue;
+        EnemyListEntry *e = &entries[count++];
+        memset(e, 0, sizeof(*e));
+        e->kind = 2; e->old_class = (uint8_t)cid; e->dest_id = 0; e->en_row = (int)r;
+        snprintf(e->internal, sizeof(e->internal), "%s", en->internal[r]);
+        snprintf(e->display, sizeof(e->display), "%s",
+                 r < edit->enemy_count ? edit->enemy[r][0] : en->display[r][0]);
+        snprintf(e->model, sizeof(e->model), "%s", en->model[r]);
+    }
+    qsort(entries, count, sizeof(*entries), enemy_entry_cmp);
+    return count;
+}
+
 static void open_enemy_screen(void)
 {
     char err[180] = "";
@@ -765,158 +985,155 @@ static void open_enemy_screen(void)
         free(en); free(enc);
         return;
     }
-    if (!working.enemy_dirty || working.enemy_count == 0) {
+    if (!working.enemy_dirty || working.enemy_count != en->rows) {
         working.enemy_count = (uint8_t)en->rows;
         for (unsigned r = 0; r < en->rows; ++r)
             for (int l = 0; l < RB_LOCALES; ++l)
                 snprintf(working.enemy[r][l], 64, "%s", en->display[r][l]);
-    } else {
-        if (working.enemy_count < en->rows) {
-            for (unsigned r = working.enemy_count; r < en->rows; ++r)
-                for (int l = 0; l < RB_LOCALES; ++l)
-                    snprintf(working.enemy[r][l], 64, "%s", en->display[r][l]);
-        }
-        working.enemy_count = (uint8_t)en->rows;
     }
-    unsigned sel = 0;
-    bool have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
-    unsigned scroll = 0;
+    bool have_enc = reload_encounter(enc, edit_module_mission(&working), NULL, err, sizeof(err));
+    EnemyListEntry entries[40];
+    unsigned entry_count = build_enemy_entries(en, &working, entries, 40, err, sizeof(err));
+    bool need_rebuild = false;
+    unsigned sel = 0, scroll = 0;
     for (;;) {
-        uint32_t hp1[RB_MAX_ENEMIES] = {0}; uint8_t lim[RB_MAX_ENEMIES] = {0};
-        if (en->tr2[0].count) {
-            RbTr2 *ot = &en->tr2[0];
-            int oh = rb_tr2_column(ot, "en_base_hp"), ol = rb_tr2_column(ot, "en_base_entry_limit");
-            for (unsigned r = 0; r < en->rows; ++r) {
-                int ri = rb_tr2_row_index(ot, en->ids[r]);
-                if (ri >= 0) {
-                    if (oh >= 0) cell_u32(ot, oh, (uint32_t)ri, 0, &hp1[r]);
-                    if (ol >= 0) cell_u8(ot, ol, (uint32_t)ri, 0, &lim[r]);
-                }
-            }
+        if (need_rebuild) {
+            entry_count = build_enemy_entries(en, &working, entries, 40, err, sizeof(err));
+            need_rebuild = false;
+            if (sel >= entry_count) sel = entry_count ? entry_count - 1 : 0;
         }
         ui_begin();
-        ui_text_box(28, 10, 900, 30, 22, GOLD, "Mission enemies — replace, delete or edit classes");
+        ui_text_box(28, 10, 900, 30, 22, GOLD, "Mission enemies — MS_ order, replace, add or delete classes");
         ui_text_box(28, 40, 900, 20, 14, MUTED,
-                    "Cross stats/names   Square replace class   Triangle delete class (+spawns)   L trigger restore   Circle back");
-        unsigned page = 6;
+                    "Cross inspect   Square replace   Triangle delete/restore   Select add enemy   L/R page   Circle back");
+        unsigned page = 8;
         if (sel < scroll) scroll = sel;
         if (sel >= scroll + page) scroll = sel - page + 1;
-        for (unsigned r = 0; r < page && scroll + r < en->rows; ++r) {
-            unsigned row = scroll + r;
-            int y = 68 + (int)r * 40;
-            ui_fill(28, y, 900, 36, row == sel ? SELECTED : PANEL);
-            const RbClassOp *op = class_op_find(&working, en->ids[row]);
-            char tag[80] = "";
-            if (op && op->action == 1)
-                snprintf(tag, sizeof(tag), " REPLACED by D%u C%u", op->donor_mission, op->donor_class);
-            else if (op && op->action == 2)
-                snprintf(tag, sizeof(tag), " DELETED (+spawns removed)");
-            char line[360];
-            snprintf(line, sizeof(line), "%u  id=%u  %-20s  HP %u lim %u [%s]%s",
-                     row, en->ids[row], en->internal[row], hp1[row], lim[row],
-                     row < working.enemy_count ? working.enemy[row][0] : en->display[row][0], tag);
-            ui_text_box(40, y + 7, 876, 24, 16, (op && op->action == 2) ? MUTED : TEXT, line);
+        for (unsigned r = 0; r < page && scroll + r < entry_count; ++r) {
+            unsigned idx = scroll + r;
+            EnemyListEntry *e = &entries[idx];
+            int y = 66 + (int)r * 34;
+            ui_fill(24, y, 912, 31, idx == sel ? SELECTED : PANEL);
+            char tag[96] = "";
+            if (e->kind == 2) snprintf(tag, sizeof(tag), "DELETED");
+            else if (e->kind == 1 && e->old_class) snprintf(tag, sizeof(tag), "REPLACED<-D%u C%u", e->donor_mission, e->donor_class);
+            else if (e->kind == 1) snprintf(tag, sizeof(tag), "ADDED<-D%u C%u", e->donor_mission, e->donor_class);
+            else snprintf(tag, sizeof(tag), "C%u", e->dest_id);
+            char line[320];
+            snprintf(line, sizeof(line), "%-22s %-18s %-22s %s",
+                     e->model, e->internal, e->display, tag);
+            ui_text_box(34, y + 6, 894, 23, 15, e->kind == 2 ? MUTED : TEXT, line);
         }
-        if (en->rows) {
-            const RbClassOp *op = class_op_find(&working, en->ids[sel]);
-            int y = 68 + (int)page * 40 + 2;
-            if (op && op->action == 1) {
-                char line[180];
-                snprintf(line, sizeof(line), "Selected class %u will be rebuilt from donor mission %u class %u.",
-                         en->ids[sel], op->donor_mission, op->donor_class);
-                ui_text_box(32, y, 890, 22, 15, ACCENT, line);
-            } else if (op && op->action == 2) {
-                char line[180];
-                snprintf(line, sizeof(line), "Selected class %u is marked deleted; its spawn rows are removed on build.",
-                         en->ids[sel]);
-                ui_text_box(32, y, 890, 22, 15, GOLD, line);
+        if (entry_count) {
+            EnemyListEntry *e = &entries[sel];
+            int y = 66 + (int)page * 34 + 4;
+            char line[280];
+            snprintf(line, sizeof(line), "Selected: %s | %s | %s",
+                     e->model, e->internal, e->display);
+            ui_text_box(30, y, 900, 22, 16, ACCENT, line);
+            if (e->kind == 1) {
+                snprintf(line, sizeof(line), "%s donor D%u C%u replaces/joins this field (model routes/stbl/fpth adapted).",
+                         e->old_class ? "Replacement" : "Added", e->donor_mission, e->donor_class);
+                ui_text_box(30, y + 22, 900, 20, 14, GOLD, line);
+            } else if (e->kind == 2) {
+                ui_text_box(30, y + 22, 900, 20, 14, GOLD,
+                            "Deleted class: Triangle restores it. Its spawn rows are removed on build.");
             } else {
-                ui_text_box(32, y, 890, 22, 15, ACCENT, "Selected enemy display names (3 stored languages):");
-            }
-            y += 24;
-            for (int l = 0; l < RB_LOCALES; ++l) {
-                char line[200];
-                snprintf(line, sizeof(line), "Lang %d: %s", l + 1,
-                         sel < working.enemy_count ? working.enemy[sel][l] : en->display[sel][l]);
-                ui_text_box(40, y + l * 21, 876, 21, 15, TEXT, line);
+                unsigned hp = 0; uint8_t lim = 0;
+                if (e->en_row >= 0) {
+                    RbTr2 *ot = &en->tr2[0];
+                    int oh = rb_tr2_column(ot, "en_base_hp");
+                    int ol = rb_tr2_column(ot, "en_base_entry_limit");
+                    if (oh >= 0) cell_u32(ot, oh, (uint32_t)e->en_row, 0, &hp);
+                    if (ol >= 0) cell_u8(ot, ol, (uint32_t)e->en_row, 0, &lim);
+                }
+                snprintf(line, sizeof(line), "HP %u  entry limit %u  |  Cross edits stats and 3-language display name", hp, lim);
+                ui_text_box(30, y + 22, 900, 20, 14, MUTED, line);
             }
         }
-        ui_text_box(28, 492, 900, 24, 16, GOLD, "Up/Down class   Cross inspect/edit   Square replace   Triangle delete   L reset   Circle back");
-        ui_text_box(28, 518, 900, 20, 14, TEXT, status);
+        ui_text_box(24, 486, 912, 24, 16, GOLD,
+                    "Up/Down class   L/R page   Cross inspect   Square replace   Triangle delete/restore   Select add");
+        ui_text_box(24, 512, 912, 22, 14, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
-        if (p & SCE_CTRL_DOWN) { if (sel + 1 < en->rows) ++sel; }
-        if ((p & SCE_CTRL_CROSS) && en->rows) {
-            const RbClassOp *op = class_op_find(&working, en->ids[sel]);
-            if (op && op->action == 2) snprintf(status, sizeof(status), "Restore this class with L before editing its stats.");
-            else {
-                open_enemy_class_detail(en, sel);
-                if (have_enc) rb_game_encounter_free(enc);
-                have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
-            }
+        if (p & SCE_CTRL_DOWN) { if (sel + 1 < entry_count) ++sel; }
+        if (p & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) {
+            if (sel >= page) sel -= page; else sel = 0;
         }
-        if ((p & SCE_CTRL_SQUARE) && en->rows) {
-            int pick = open_enemy_db_pick();
-            if (pick >= 0) {
-                const RbEnemyRecord *rec = enemy_db_at((unsigned)pick);
-                if (rec && class_op_set(&working, 1, (uint8_t)en->ids[sel], rec->donor, rec->class_id)) {
-                    working.enemy_dirty = 1; working_dirty = true;
-                    snprintf(status, sizeof(status), "Class %u replaced with D%u C%u (%s).",
-                             en->ids[sel], rec->donor, rec->class_id, rec->display);
-                    if (have_enc) rb_game_encounter_free(enc);
-                    have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
-                } else snprintf(status, sizeof(status), "Could not store class replacement.");
-            }
+        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) {
+            sel += page;
+            if (sel >= entry_count) sel = entry_count ? entry_count - 1 : 0;
         }
-        if ((p & SCE_CTRL_TRIANGLE) && en->rows) {
-            uint8_t target = (uint8_t)en->ids[sel];
-            const RbClassOp *cur = class_op_find(&working, target);
-            if (cur && cur->action == 2) {
-                if (confirm_yesno("Restore this enemy class and its spawn rows?")) {
-                    class_op_clear(&working, target);
-                    working.enemy_dirty = 1; working_dirty = true;
-                    snprintf(status, sizeof(status), "Class %u restored.", target);
-                    if (have_enc) rb_game_encounter_free(enc);
-                    have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
+        if ((p & SCE_CTRL_CROSS) && entry_count) {
+            EnemyListEntry *e = &entries[sel];
+            if (e->kind == 0 && e->en_row >= 0) {
+                open_enemy_class_detail(en, (unsigned)e->en_row);
+            } else if (e->kind == 1) {
+                snprintf(status, sizeof(status), "Donor classes are edited in their donor mission or replaced via Square.");
+            } else snprintf(status, sizeof(status), "Use Triangle to restore this deleted class first.");
+        }
+        if ((p & SCE_CTRL_SQUARE) && entry_count) {
+            EnemyListEntry *e = &entries[sel];
+            if (e->kind == 1 && !e->old_class) {
+                snprintf(status, sizeof(status), "Added classes cannot be replaced. Triangle removes or Select adds another.");
+            } else if (e->old_class) {
+                bool has_op = class_op_find(&working, e->old_class) != NULL;
+                int pick = open_enemy_db_pick("Enemy database — replace target class", has_op);
+                if (pick == -2) {
+                    class_op_clear(&working, e->old_class);
+                    working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                    snprintf(status, sizeof(status), "Class %u restored to original.", e->old_class);
+                } else if (pick >= 0) {
+                    const RbEnemyRecord *rec = enemy_db_at((unsigned)pick);
+                    if (rec && class_op_set(&working, 1, e->old_class, rec->donor, rec->class_id)) {
+                        working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                        snprintf(status, sizeof(status), "Class %u replaced with %s (%s).",
+                                 e->old_class, rec->display, rec->model);
+                    } else snprintf(status, sizeof(status), "Could not store class replacement.");
                 }
-            } else {
+            }
+        }
+        if ((p & SCE_CTRL_TRIANGLE) && entry_count) {
+            EnemyListEntry *e = &entries[sel];
+            if (e->kind == 2) {
+                class_op_clear(&working, e->old_class);
+                working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                snprintf(status, sizeof(status), "Class %u restored.", e->old_class);
+            } else if (e->kind == 1 && !e->old_class) {
+                if (confirm_yesno("Remove this added enemy class?")) {
+                    class_op_remove_add(&working, e->add_ordinal);
+                    working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                    snprintf(status, sizeof(status), "Added class removed.");
+                }
+            } else if (e->old_class) {
                 unsigned alive = 0;
-                for (unsigned r = 0; r < en->rows; ++r) {
-                    const RbClassOp *op = class_op_find(&working, en->ids[r]);
-                    if (!(op && op->action == 2)) ++alive;
-                }
-                if (alive <= 1) {
-                    snprintf(status, sizeof(status), "Cannot delete the last remaining enemy class.");
-                } else {
-                    unsigned nspawn = 0;
-                    char e2[128] = "";
-                    RbEncounter *orig = calloc(1, sizeof(*orig));
-                    if (orig && reload_encounter(orig, edit_module_mission(&working), NULL, e2, sizeof(e2)))
-                        nspawn = spawn_rows_for_class(orig, en->ids[sel]);
-                    if (orig) { rb_game_encounter_free(orig); free(orig); }
-                    char msg[240];
+                for (unsigned i = 0; i < entry_count; ++i)
+                    if (entries[i].kind != 2) ++alive;
+                if (alive <= 1) snprintf(status, sizeof(status), "Cannot delete the last remaining enemy class.");
+                else {
+                    unsigned nspawn = have_enc ? spawn_rows_for_class(enc, e->old_class) : 0;
+                    char msg[230];
                     snprintf(msg, sizeof(msg),
-                             "Delete class %u (%s)? %u spawn row(s) using it will be removed together with its listing.",
-                             en->ids[sel], en->internal[sel], nspawn);
+                             "Delete class %u (%s)? %u spawn row(s) using it will be removed and remaining class IDs remapped.",
+                             e->old_class, e->internal, nspawn);
                     if (confirm_yesno(msg)) {
-                        if (class_op_set(&working, 2, target, 0, 0)) {
-                            working.enemy_dirty = 1; working_dirty = true;
-                            snprintf(status, sizeof(status), "Class %u marked for deletion.", target);
-                            if (have_enc) rb_game_encounter_free(enc);
-                            have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
+                        if (class_op_set(&working, 2, e->old_class, 0, 0)) {
+                            working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                            snprintf(status, sizeof(status), "Class %u marked for deletion.", e->old_class);
                         }
                     }
                 }
             }
         }
-        if ((p & SCE_CTRL_LTRIGGER) && en->rows) {
-            if (class_op_find(&working, en->ids[sel])) {
-                class_op_clear(&working, en->ids[sel]);
-                working.enemy_dirty = 1; working_dirty = true;
-                snprintf(status, sizeof(status), "Class %u restored to original.", en->ids[sel]);
-                if (have_enc) rb_game_encounter_free(enc);
-                have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
+        if ((p & SCE_CTRL_SELECT) && entry_count) {
+            int pick = open_enemy_db_pick("Enemy database — add enemy class", false);
+            if (pick >= 0) {
+                const RbEnemyRecord *rec = enemy_db_at((unsigned)pick);
+                if (rec && class_op_set(&working, 3, 0, rec->donor, rec->class_id)) {
+                    working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                    snprintf(status, sizeof(status), "Added %s (%s) as a new class.", rec->display, rec->model);
+                } else snprintf(status, sizeof(status), "Class operation limit reached or add failed.");
             }
         }
         if (p & SCE_CTRL_CIRCLE) break;
@@ -1012,7 +1229,7 @@ static void open_enemy_class_detail(RbEnemies *en, unsigned row)
                 }
             }
             if (need_reload) {
-                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
+                if (!refresh_encounter_table(enc, RB_TAB_EN_BASE, &working, err, sizeof(err)))
                     snprintf(status, sizeof(status), "%s", err);
             }
         }
@@ -1060,7 +1277,84 @@ static const char *quest_col_label(int col)
     return col >= 0 && col < 20 ? labels[col] : "column";
 }
 
-static void edit_quest_row(RbEncounter *enc, uint32_t row_id)
+static bool choose_value_picker(const char *title, const char *const *labels,
+                                const uint32_t *values, unsigned count,
+                                uint32_t current, uint32_t *out)
+{
+    if (!count) return false;
+    unsigned sel = 0;
+    for (unsigned i = 0; i < count; ++i) if (values[i] == current) sel = i;
+    for (;;) {
+        ui_begin();
+        ui_text_box(40, 18, 880, 30, 22, GOLD, title);
+        for (unsigned i = 0; i < count && i < 12; ++i) {
+            int y = 68 + (int)i * 32;
+            ui_fill(40, y, 880, 28, i == sel ? SELECTED : PANEL);
+            ui_text_box(54, y + 5, 850, 22, 18, TEXT, labels[i]);
+        }
+        ui_text_box(40, 500, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = count - 1; }
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % count;
+        if (p & SCE_CTRL_CROSS) { *out = values[sel]; return true; }
+        if (p & SCE_CTRL_CIRCLE) return false;
+    }
+}
+
+static bool choose_spawn_class(const RbClassOption *opts, unsigned opt_count,
+                               uint32_t current, uint32_t *out)
+{
+    if (!opt_count) return false;
+    unsigned order[RB_MAX_ENEMIES + 6];
+    for (unsigned i = 0; i < opt_count; ++i) order[i] = i;
+    /* Show the effective roster in MS_ model order while returning the
+     * actual 1-based class ID stored in quest_flow.tr2. */
+    for (unsigned i = 1; i < opt_count; ++i) {
+        unsigned v = order[i], j = i;
+        while (j) {
+            const RbClassOption *a = &opts[order[j - 1]], *b = &opts[v];
+            int c = strcasecmp(a->model, b->model);
+            if (!c) c = strcasecmp(a->display, b->display);
+            if (c <= 0) break;
+            order[j] = order[j - 1];
+            --j;
+        }
+        order[j] = v;
+    }
+    unsigned sel = 0;
+    for (unsigned i = 0; i < opt_count; ++i)
+        if (current >= 1 && order[i] == current - 1) sel = i;
+    for (;;) {
+        ui_begin();
+        ui_text_box(40, 14, 880, 30, 22, GOLD, "Spawn enemy class — MS_ model order roster");
+        unsigned page = 10;
+        unsigned start = sel > page - 1 ? sel - (page - 1) : 0;
+        for (unsigned r = 0; r < page && start + r < opt_count; ++r) {
+            unsigned pos = start + r, idx = order[pos];
+            int y = 60 + (int)r * 36;
+            ui_fill(40, y, 880, 32, pos == sel ? SELECTED : PANEL);
+            char line[280];
+            snprintf(line, sizeof(line), "Class %u  %-22s  %-18s  %-22s%s",
+                     idx + 1, opts[idx].model, opts[idx].internal, opts[idx].display,
+                     opts[idx].kind == 1 ? "  [donor]" : "");
+            ui_text_box(54, y + 6, 852, 24, 17, TEXT, line);
+        }
+        ui_text_box(40, 452, 880, 22, 15, GOLD,
+                    "Up/Down choose enemy   L/R page   Cross apply   Circle cancel");
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = opt_count - 1; }
+        if (p & SCE_CTRL_DOWN) { sel = (sel + 1) % opt_count; }
+        if (p & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) { if (sel >= page) sel -= page; }
+        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) { sel += page; if (sel >= opt_count) sel = opt_count - 1; }
+        if (p & SCE_CTRL_CROSS) { *out = order[sel] + 1; return true; }
+        if (p & SCE_CTRL_CIRCLE) return false;
+    }
+}
+
+static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
+                           const RbClassOption *opts, unsigned opt_count)
 {
     int cur = 0;
     char err[160];
@@ -1070,18 +1364,31 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id)
         int row = rb_tr2_row_index(t, row_id);
         if (row < 0) return;
         ui_begin();
-        char title[128];
-        snprintf(title, sizeof(title), "Quest %u — field editor", row_id);
-        ui_text_box(28, 14, 900, 30, 23, GOLD, title);
+        char title[160];
+        snprintf(title, sizeof(title), "Quest %u — rule editor (validated choices)", row_id);
+        ui_text_box(28, 12, 900, 30, 22, GOLD, title);
+        ui_text_box(28, 40, 900, 18, 13, MUTED,
+                    "Only legal rule values are accepted; arrays and prerequisites are maintained by the compiler.");
         for (int c = 0; c < 20 && c < (int)t->fields; ++c) {
-            int y = 56 + c * 22;
+            int y = 62 + c * 22;
             ui_fill(24, y, 900, 20, c == cur ? SELECTED : PANEL);
             ui_text_box(34, y + 2, 270, 18, 15, TEXT, quest_col_label(c));
-            char value[128];
-            describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
+            char value[160];
+            if (c == 12) {
+                uint8_t v = 0;
+                cell_u8(t, c, (uint32_t)row, 0, &v);
+                if (v >= 1 && v <= opt_count)
+                    snprintf(value, sizeof(value), "%u  %s (%s)", v, opts[v - 1].display, opts[v - 1].model);
+                else snprintf(value, sizeof(value), "%u  (no enemy)", v);
+            } else if (c == 14) {
+                uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, c, (uint32_t)row, &len);
+                if (cc) { size_t n = strnlen((const char *)cc, len < 150 ? len : 150); memcpy(value, cc, n); value[n] = 0; }
+                else snprintf(value, sizeof(value), "(not used)");
+            } else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
             ui_text_box(310, y + 2, 600, 18, 15, ACCENT, value);
         }
-        ui_text_box(28, 504, 900, 22, 15, GOLD, "Up/Down column   Cross edit scalar/volume   Circle back");
+        ui_text_box(28, 504, 900, 22, 15, GOLD,
+                    "Up/Down column   Cross edit (enemy picker / legal choices)   Circle back");
         ui_text_box(28, 526, 900, 16, 13, MUTED, status);
         ui_present();
         uint32_t p = poll_pressed();
@@ -1089,42 +1396,45 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id)
         if (p & SCE_CTRL_DOWN) cur = (cur + 1) % 20;
         if (p & SCE_CTRL_CIRCLE) return;
         if (p & SCE_CTRL_CROSS) {
-            bool reload = false;
+            bool changed = false;
             if (cur == 14) {
-                /* Volume string picker from geometry_volume.gmvl */
                 unsigned vsel = 0;
-                for (unsigned i = 0; i < enc->volume_count; ++i) {
-                    char current[64] = "";
-                    uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, cur, (uint32_t)row, &len);
-                    if (cc) { size_t n = strnlen((const char *)cc, len < 63 ? len : 63); memcpy(current, cc, n); current[n] = 0; }
-                    if (!strcmp(current, enc->volumes[i])) vsel = i;
-                }
+                char current[64] = "";
+                uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, cur, (uint32_t)row, &len);
+                if (cc) { size_t n = strnlen((const char *)cc, len < 63 ? len : 63); memcpy(current, cc, n); current[n] = 0; }
+                for (unsigned i = 0; i < enc->volume_count; ++i) if (!strcmp(current, enc->volumes[i])) vsel = i;
                 for (;;) {
                     ui_begin();
-                    ui_text_box(40, 18, 880, 30, 22, GOLD, "Spawn volume (geometry_volume.gmvl entries)");
+                    ui_text_box(40, 16, 880, 30, 22, GOLD, "Spawn volume — valid geometry_volume.gmvl entries");
                     if (!enc->volume_count) ui_text_box(60, 100, 840, 30, 18, MUTED, "No entry volumes found in this module.");
-                    for (unsigned i = 0; i < enc->volume_count && i < 14; ++i) {
-                        unsigned start = vsel > 6 ? vsel - 6 : 0;
-                        if (i >= 14) break;
-                        if (start + i >= enc->volume_count) break;
-                        int y = 66 + (int)i * 28;
-                        ui_fill(40, y, 880, 25, start + i == vsel ? SELECTED : PANEL);
-                        ui_text_box(54, y + 4, 840, 22, 17, TEXT, enc->volumes[start + i]);
+                    unsigned start = vsel > 9 ? vsel - 9 : 0;
+                    for (unsigned i = 0; i < 12 && start + i < enc->volume_count; ++i) {
+                        int y = 60 + (int)i * 31;
+                        ui_fill(40, y, 880, 28, start + i == vsel ? SELECTED : PANEL);
+                        ui_text_box(54, y + 5, 840, 22, 17, TEXT, enc->volumes[start + i]);
                     }
-                    ui_text_box(40, 500, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
+                    ui_text_box(40, 480, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
                     ui_present();
                     uint32_t q = poll_pressed();
                     if (q & SCE_CTRL_UP) { if (vsel) --vsel; }
                     if (q & SCE_CTRL_DOWN) { if (vsel + 1 < enc->volume_count) ++vsel; }
                     if ((q & SCE_CTRL_CROSS) && enc->volume_count) {
                         size_t n = strlen(enc->volumes[vsel]) + 1;
-                        if (n <= RB_OVERRIDE_BYTES && rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 14, 0, enc->volumes[vsel], (unsigned)n)) {
-                            working.enemy_dirty = 1; working_dirty = true; reload = true;
-                        }
+                        if (n <= RB_OVERRIDE_BYTES && rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 14, 0, enc->volumes[vsel], (unsigned)n))
+                            changed = true;
                         break;
                     }
                     if (q & SCE_CTRL_CIRCLE) break;
                 }
+            } else if (cur == 12) {
+                uint8_t v = 0; cell_u8(t, cur, (uint32_t)row, 0, &v);
+                uint32_t nv = v;
+                if (opt_count && choose_spawn_class(opts, opt_count, v, &nv)) {
+                    uint8_t b = (uint8_t)nv;
+                    if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 12, 0, &b, 1)) changed = true;
+                }
+            } else if (cur == 2 || cur == 3) {
+                snprintf(status, sizeof(status), "Prerequisite arrays are maintained automatically during deletion/remap.");
             } else if (cur < (int)t->fields) {
                 uint32_t width = t->col[cur].width;
                 uint32_t len = 0;
@@ -1135,18 +1445,65 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id)
                     else if (width == 2) v = cell[0] | (unsigned)cell[1] << 8;
                     else if (width == 4) v = cell[0] | (unsigned)cell[1] << 8 | (unsigned)cell[2] << 16 | (unsigned)cell[3] << 24;
                     uint32_t nv = v;
-                    char ttl[96]; snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
-                    if (number_prompt(ttl, v, &nv)) {
-                        uint8_t bytes[4] = {(uint8_t)nv, (uint8_t)(nv >> 8), (uint8_t)(nv >> 16), (uint8_t)(nv >> 24)};
-                        if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, cur, 0, bytes, width)) {
-                            working.enemy_dirty = 1; working_dirty = true; reload = true;
+                    bool picked = false;
+                    if (cur == 1) {
+                        static const char *labels[] = {"0 - Always / none", "1 - On start", "2 - On condition", "4 - On all goals", "6 - Reserved"};
+                        uint32_t vals[] = {0,1,2,4,6};
+                        picked = choose_value_picker("Start condition", labels, vals, 5, v, &nv);
+                    } else if (cur == 5) {
+                        static const char *labels[] = {"0 - None", "1 - On climax", "2 - On HP threshold"};
+                        uint32_t vals[] = {0,1,2};
+                        picked = choose_value_picker("Climax condition", labels, vals, 3, v, &nv);
+                    } else if (cur == 8) {
+                        static const char *labels[] = {"1 - On time", "2 - On enemy defeat", "4 - On all goals", "8 - Family quota"};
+                        uint32_t vals[] = {1,2,4,8};
+                        picked = choose_value_picker("End condition", labels, vals, 4, v, &nv);
+                    } else if (cur == 11) {
+                        static const char *labels[] = {"1 - 1 sec", "2 - 30 sec", "3 - 60 sec", "4 - 120 sec", "5 - 180 sec", "6 - 300 sec"};
+                        uint32_t vals[] = {1,2,3,4,5,6};
+                        picked = choose_value_picker("Entry delay", labels, vals, 6, v, &nv);
+                    } else if (cur == 15 || cur == 16 || cur == 17) {
+                        static const char *labels[] = {"0 - No", "1 - Yes"};
+                        uint32_t vals[] = {0,1};
+                        picked = choose_value_picker(quest_col_label(cur), labels, vals, 2, v, &nv);
+                    } else if (cur == 19) {
+                        static const char *labels[] = {"0 - Normal", "1 - State 1", "2 - State 2"};
+                        uint32_t vals[] = {0,1,2};
+                        picked = choose_value_picker("Spawn state", labels, vals, 3, v, &nv);
+                    } else {
+                        char ttl[96]; snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
+                        picked = number_prompt(ttl, v, &nv);
+                        if (picked) {
+                            uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
+                            if ((cur == 0 || cur == 4 || cur == 7) && nv > max_ticks) {
+                                snprintf(status, sizeof(status), "Timer must be 0..%u ticks (%u.%03us)", max_ticks,
+                                         max_ticks / 30, (max_ticks % 30) * 1000 / 30);
+                                picked = false;
+                            } else if (cur == 13 && nv > 16) {
+                                snprintf(status, sizeof(status), "Spawn count must be 0..16"); picked = false;
+                            } else if (cur == 18 && nv > 16) {
+                                snprintf(status, sizeof(status), "Reserve release must be 0..16"); picked = false;
+                            } else if (cur == 9 && nv > 127) {
+                                snprintf(status, sizeof(status), "Defeat count must be 0..127"); picked = false;
+                            } else if (cur == 6 && nv > 100) {
+                                snprintf(status, sizeof(status), "Vitality threshold must be 0..100"); picked = false;
+                            }
                         }
+                    }
+                    if (picked) {
+                        uint8_t bytes[4] = {(uint8_t)nv, (uint8_t)(nv >> 8), (uint8_t)(nv >> 16), (uint8_t)(nv >> 24)};
+                        if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, cur, 0, bytes, width))
+                            changed = true;
                     }
                 } else snprintf(status, sizeof(status), "Column %s is an array/read-only column", quest_col_label(cur));
             }
-            if (reload) {
-                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
+            if (changed) {
+                working.enemy_dirty = 1; working_dirty = true;
+                if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working, err, sizeof(err)))
                     snprintf(status, sizeof(status), "%s", err);
+                else snprintf(status, sizeof(status), "Quest rule updated.");
+                /* t may have moved after refresh; loop reacquires it. */
+                continue;
             }
         }
     }
@@ -1165,6 +1522,12 @@ static void open_spawns_screen(void)
         snprintf(status, sizeof(status), "This mission module has no quest_flow.tr2.");
         rb_game_encounter_free(enc); free(enc); return;
     }
+    RbClassOption opts[RB_MAX_ENEMIES + 6];
+    unsigned opt_count = 0;
+    char opt_err[128] = "";
+    if (!rb_game_class_options(&game, edit_module_mission(&working), &working,
+                               opts, RB_MAX_ENEMIES, &opt_count, opt_err, sizeof(opt_err)))
+        opt_count = 0;
     unsigned sel = 0;
     for (;;) {
         RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
@@ -1174,7 +1537,7 @@ static void open_spawns_screen(void)
         ui_text_box(28, 14, 900, 30, 23, GOLD, "Mission spawns / quest_flow.tr2");
         char sub[220];
         snprintf(sub, sizeof(sub), "%u quest rows  %u enemy classes  %u spawn volumes  %u row(s) marked deleted",
-                 t->count, enc->class_count, enc->volume_count, deleted_count);
+                 t->count, opt_count ? opt_count : enc->class_count, enc->volume_count, deleted_count);
         ui_text_box(28, 44, 900, 22, 15, MUTED, sub);
         ui_text_box(28, 66, 900, 16, 12, DIM, "Class deletions remove their spawn rows and remap remaining class IDs on build.");
         unsigned start = sel > 9 ? sel - 9 : 0;
@@ -1199,9 +1562,12 @@ static void open_spawns_screen(void)
             if (c_del >= 0) cell_u8(t, c_del, row, 0, (uint8_t *)&del);
             if (c_goal >= 0) cell_u8(t, c_goal, row, 0, (uint8_t *)&goal);
             if (c_vol >= 0) { uint32_t vl = 0; const uint8_t *vc = rb_tr2_cell(t, c_vol, row, &vl); if (vc) { size_t n = strnlen((const char *)vc, vl < 63 ? vl : 63); memcpy(vol, vc, n); vol[n] = 0; } }
-            snprintf(line, sizeof(line), "Q%-4u %s  cls %u x%u  vol %-22s st %u end %u delay %u",
-                     rd32_local(t, row), goal ? "GOAL" : "    ", cls, num, vol, sc, ec, del);
-            ui_text_box(34, y + 6, 894, 24, 16, TEXT, line);
+            const char *cname = "none";
+            if (cls >= 1 && cls <= opt_count) cname = opts[cls - 1].display;
+            else if (cls >= 1 && cls <= enc->class_count) cname = enc->class_display[cls - 1];
+            snprintf(line, sizeof(line), "Q%-4u %s  %u:%-16.16s x%u  vol %-20.20s st %u end %u delay %u",
+                     rd32_local(t, row), goal ? "GOAL" : "    ", cls, cname, num, vol, sc, ec, del);
+            ui_text_box(34, y + 6, 894, 24, 15, TEXT, line);
         }
         ui_text_box(28, 486, 900, 24, 16, GOLD, "Up/Down spawn   Cross edit fields   Triangle delete row   Square restore deleted   Circle back");
         ui_text_box(28, 512, 900, 22, 15, TEXT, status);
@@ -1211,7 +1577,7 @@ static void open_spawns_screen(void)
         if (p & SCE_CTRL_DOWN) { if (sel + 1 < t->count) ++sel; }
         if ((p & SCE_CTRL_CROSS) && t->count) {
             uint32_t row_id = rd32_local(t, sel);
-            edit_quest_row(enc, row_id);
+            edit_quest_row(enc, row_id, opts, opt_count);
         }
         if ((p & SCE_CTRL_TRIANGLE) && t->count) {
             uint32_t row_id = rd32_local(t, sel);
@@ -1249,6 +1615,350 @@ static void open_spawns_screen(void)
     }
     rb_game_encounter_free(enc);
     free(enc);
+}
+
+static const RbLsdChoice *lsd_choice_by_id(const RbLsdChoice *list, unsigned count, uint16_t id)
+{
+    for (unsigned i = 0; i < count; ++i) if (list[i].id == id) return &list[i];
+    return NULL;
+}
+static void lsd_default_device(RbLsdDevice *d)
+{
+    memset(d, 0, sizeof(*d));
+    d->effect_count = 1;
+    d->effects[0] = (RbLsdEffect){0, 120, 13, 100, 2, -1, 0, 0, 100, 0};
+}
+static void lsd_init_effect(RbLsdEffect *e)
+{
+    *e = (RbLsdEffect){0, 120, 13, 100, 2, -1, 0, 0, 100, 0};
+}
+static bool lsd_is_zero_effect(const RbLsdEffect *e)
+{
+    static const RbLsdEffect z;
+    return !memcmp(e, &z, sizeof(*e));
+}
+static void lsd_mark_dirty(void)
+{
+    working.lsd_dirty = 1;
+    working.kst_dirty = 1;
+    working_dirty = true;
+}
+static void lsd_custom_editor(int slot)
+{
+    RbLsdDevice *d = &working.lsd[slot];
+    if (!working.lsd_custom[slot]) {
+        lsd_default_device(d);
+        working.lsd_custom[slot] = 1;
+        lsd_mark_dirty();
+    }
+    if (d->effect_count < 1 || d->effect_count > 3) d->effect_count = 1;
+    unsigned sel = 0, scroll = 0;
+    bool changed = false;
+    char note[220] = "Choose a row and press Cross to enter a valid value.";
+    for (;;) {
+        unsigned rows = 8 + (unsigned)d->effect_count * 9;
+        if (sel >= rows) sel = rows - 1;
+        unsigned page = 8;
+        if (sel < scroll) scroll = sel;
+        if (sel >= scroll + page) scroll = sel - page + 1;
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD, "Custom Link Support Device editor");
+        char sub[220];
+        snprintf(sub, sizeof(sub), "Slot %d  |  KST device ID is assigned automatically on build  |  %u effect(s)", slot + 1, d->effect_count);
+        ui_text_box(24, 40, 912, 20, 14, MUTED, sub);
+        for (unsigned r = 0; r < page && scroll + r < rows; ++r) {
+            unsigned idx = scroll + r;
+            int y = 66 + (int)r * 41;
+            ui_fill(24, y, 912, 37, idx == sel ? SELECTED : PANEL);
+            char label[110], value[160];
+            if (idx < 7) {
+                snprintf(label, sizeof(label), "Attack percentage %u (-1000..1000)", idx + 1);
+                snprintf(value, sizeof(value), "%d", (int)d->attack[idx]);
+            } else if (idx == 7) {
+                snprintf(label, sizeof(label), "Effect count (1..3)");
+                snprintf(value, sizeof(value), "%u", d->effect_count);
+            } else {
+                unsigned ei = (idx - 8) / 9;
+                unsigned fi = (idx - 8) % 9;
+                const RbLsdEffect *e = &d->effects[ei];
+                static const char *const names[9] = {
+                    "Start time (seconds, before mission timer)",
+                    "Duration (seconds, -1 unlimited)",
+                    "Efficacy ID (1..26)", "Efficacy parameter (-1000..30000)",
+                    "Target ID (1..5)", "Target parameter (-1..5)",
+                    "Condition ID (0..11)", "Condition parameter (-1..100)",
+                    "Probability (1..100)"
+                };
+                int vals[9] = {e->start_time, e->duration_time, e->efficacy_id, e->efficacy_param,
+                               e->target_id, e->target_param, e->condition_id, e->condition_param,
+                               e->probability};
+                snprintf(label, sizeof(label), "Effect %u: %s", ei + 1, names[fi]);
+                snprintf(value, sizeof(value), "%d", vals[fi]);
+            }
+            ui_text_box(36, y + 8, 610, 24, 16, TEXT, label);
+            ui_text_box(660, y + 8, 260, 24, 17, ACCENT, value);
+        }
+        ui_text_box(24, 470, 910, 20, 14, GOLD,
+                    "Up/Down row   L/R page   Cross edit value   Circle back to Link Support Devices");
+        ui_text_box(24, 496, 910, 20, 14, MUTED, note);
+        ui_text_box(24, 518, 910, 20, 14, TEXT, status);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = rows - 1; }
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % rows;
+        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) { if (sel >= page) sel -= page; }
+        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += page; if (sel >= rows) sel = rows - 1; }
+        if (p & SCE_CTRL_CIRCLE) break;
+        if (!(p & SCE_CTRL_CROSS)) continue;
+        int old_count = d->effect_count;
+        bool edited = false;
+        if (sel < 7) {
+            int v = d->attack[sel];
+            if (signed_number_prompt("Attack percentage", v, &v)) {
+                if (v < -1000 || v > 1000) snprintf(note, sizeof(note), "Attack percentage must be -1000..1000.");
+                else { d->attack[sel] = (int16_t)v; edited = true; }
+            } else snprintf(note, sizeof(note), "Edit cancelled.");
+        } else if (sel == 7) {
+            uint32_t nv = d->effect_count;
+            if (number_prompt("Effect count (1..3)", nv, &nv)) {
+                if (nv < 1 || nv > 3) snprintf(note, sizeof(note), "Effect count must be 1..3.");
+                else {
+                    d->effect_count = (uint8_t)nv;
+                    for (int j = old_count; j < (int)d->effect_count; ++j)
+                        if (lsd_is_zero_effect(&d->effects[j])) lsd_init_effect(&d->effects[j]);
+                    edited = true;
+                }
+            } else snprintf(note, sizeof(note), "Edit cancelled.");
+        } else {
+            unsigned ei = (sel - 8) / 9;
+            unsigned fi = (sel - 8) % 9;
+            RbLsdEffect *e = &d->effects[ei];
+            int v = 0;
+            if (fi == 0) v = e->start_time;
+            else if (fi == 1) v = e->duration_time;
+            else if (fi == 2) v = e->efficacy_id;
+            else if (fi == 3) v = e->efficacy_param;
+            else if (fi == 4) v = e->target_id;
+            else if (fi == 5) v = e->target_param;
+            else if (fi == 6) v = e->condition_id;
+            else if (fi == 7) v = e->condition_param;
+            else v = e->probability;
+            if (signed_number_prompt("Link Support value", v, &v)) {
+                int lo = -32768, hi = 32767;
+                int mission_time = working.time ? (int)working.time : 5999;
+                if (fi == 0) { lo = 0; hi = mission_time - 1; }
+                else if (fi == 1) { lo = -1; hi = 5999; if (v == 0) hi = -2; }
+                else if (fi == 2) { lo = 1; hi = 26; }
+                else if (fi == 3) { lo = -1000; hi = 30000; }
+                else if (fi == 4) { lo = 1; hi = 5; }
+                else if (fi == 5) { lo = -1; hi = 5; }
+                else if (fi == 6) { lo = 0; hi = 11; }
+                else if (fi == 7) { lo = -1; hi = 100; }
+                else { lo = 1; hi = 100; }
+                if (v < lo || v > hi) {
+                    if (fi == 1 && v == 0) snprintf(note, sizeof(note), "Duration must be 1..5999, or -1 for unlimited.");
+                    else if (fi == 0) snprintf(note, sizeof(note), "Start time must be 0..%d seconds.", mission_time - 1);
+                    else snprintf(note, sizeof(note), "Value must be %d..%d.", lo, hi);
+                } else {
+                    if (fi == 0) e->start_time = (int16_t)v;
+                    else if (fi == 1) e->duration_time = (int16_t)v;
+                    else if (fi == 2) e->efficacy_id = (int16_t)v;
+                    else if (fi == 3) e->efficacy_param = (int16_t)v;
+                    else if (fi == 4) e->target_id = (int16_t)v;
+                    else if (fi == 5) e->target_param = (int16_t)v;
+                    else if (fi == 6) e->condition_id = (int16_t)v;
+                    else if (fi == 7) e->condition_param = (int16_t)v;
+                    else e->probability = (uint8_t)v;
+                    edited = true;
+                }
+            } else snprintf(note, sizeof(note), "Edit cancelled.");
+        }
+        if (edited) {
+            snprintf(note, sizeof(note), "Value updated. Press Circle to return.");
+            if (!changed) { changed = true; lsd_mark_dirty(); }
+        }
+    }
+    if (changed) lsd_mark_dirty();
+}
+
+static int lsd_choose_slot(const RbLsdChoice *choices, unsigned count, bool *as_custom)
+{
+    unsigned rows = count + 2;
+    unsigned sel = 0;
+    *as_custom = false;
+    for (;;) {
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD, "Link Support Device — choose article for slot");
+        ui_text_box(24, 42, 912, 20, 14, MUTED,
+                    "Cross selects stock/none   Square copies a stock device into the custom editor   Circle cancels");
+        unsigned page = 10;
+        unsigned scroll = sel >= page ? sel - page + 1 : 0;
+        for (unsigned r = 0; r < page && scroll + r < rows; ++r) {
+            unsigned idx = scroll + r;
+            int y = 68 + (int)r * 43;
+            ui_fill(24, y, 912, 39, idx == sel ? SELECTED : PANEL);
+            char line[320];
+            if (idx == 0) snprintf(line, sizeof(line), "None — clear mission device slot");
+            else if (idx == count + 1) snprintf(line, sizeof(line), "[Custom Device] — edit effects and attack values");
+            else {
+                const RbLsdChoice *c = &choices[idx - 1];
+                snprintf(line, sizeof(line), "%-4u %-34s  %u effect(s)  ATK %d/%d/%d",
+                         c->id, c->name, c->effect_count, c->device.attack[0],
+                         c->device.attack[1], c->device.attack[2]);
+            }
+            ui_text_box(36, y + 9, 894, 22, 16, TEXT, line);
+        }
+        if (sel >= 1 && sel <= count) {
+            const RbLsdChoice *c = &choices[sel - 1];
+            char detail[300];
+            snprintf(detail, sizeof(detail), "ID %u  %s  |  %.180s", c->id, c->name,
+                     c->description[0] ? c->description : "No description in lsd_str.tr2.");
+            ui_text_box(26, 484, 908, 22, 14, ACCENT, detail);
+        }
+        ui_text_box(24, 508, 912, 20, 14, GOLD, "Up/Down choose   Cross apply   Square edit as custom   Circle cancel");
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = rows - 1; }
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % rows;
+        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) { if (sel >= 10) sel -= 10; else sel = 0; }
+        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += 10; if (sel >= rows) sel = rows - 1; }
+        if (p & SCE_CTRL_CIRCLE) return -1;
+        if (p & SCE_CTRL_SQUARE) {
+            if (sel >= 1 && sel <= count) { *as_custom = true; return (int)(sel - 1); }
+            if (sel == 0) return -1;
+            return -3;
+        }
+        if (p & SCE_CTRL_CROSS) {
+            if (sel == 0) return -2;
+            if (sel == count + 1) return -3;
+            return (int)(sel - 1);
+        }
+    }
+}
+
+static void open_lsd_screen(void)
+{
+    char err[180] = "";
+    if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
+    RbLsdChoice *choices = NULL;
+    unsigned choice_count = 0;
+    if (!rb_game_lsd_devices(&game, &choices, &choice_count, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "%s", err);
+        return;
+    }
+    if (!working.lsd_dirty) {
+        uint16_t devs[2] = {0, 0};
+        uint16_t source = edit_module_mission(&working);
+        if (rb_game_mission_lsd(&game, source, devs, err, sizeof(err))) {
+            working.lsd_device[0] = devs[0];
+            working.lsd_device[1] = devs[1];
+        }
+        working.lsd_custom[0] = working.lsd_custom[1] = 0;
+    }
+    unsigned sel = 0;
+    char note[220] = "Cross chooses a stock device or custom device; Square edits a custom copy.";
+    for (;;) {
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD, "Mission Link Support Devices — lsd.tr2 / article.kst");
+        ui_text_box(24, 42, 912, 20, 14, MUTED,
+                    "Two mission slots are stored in mission.kst +0xec and +0xee. Custom devices create private article/lsd rows.");
+        for (int slot = 0; slot < 2; ++slot) {
+            int y = 74 + slot * 172;
+            ui_fill(24, y, 912, 160, slot == (int)sel ? SELECTED : PANEL);
+            const RbLsdDevice *d = &working.lsd[slot];
+            char head[360];
+            if (working.lsd_custom[slot]) {
+                snprintf(head, sizeof(head), "Slot %d: CUSTOM DEVICE  |  %u effect(s)  |  attack %d/%d/%d/%d/%d/%d/%d",
+                         slot + 1, d->effect_count, d->attack[0], d->attack[1], d->attack[2],
+                         d->attack[3], d->attack[4], d->attack[5], d->attack[6]);
+            } else if (working.lsd_device[slot]) {
+                const RbLsdChoice *c = lsd_choice_by_id(choices, choice_count, working.lsd_device[slot]);
+                snprintf(head, sizeof(head), "Slot %d: article %u  %s", slot + 1,
+                         working.lsd_device[slot], c ? c->name : "(unknown device ID)");
+            } else {
+                snprintf(head, sizeof(head), "Slot %d: NONE (0)", slot + 1);
+            }
+            ui_text_box(36, y + 6, 890, 24, 18, TEXT, head);
+            const RbLsdDevice *shown = d;
+            RbLsdDevice tmp;
+            if (!working.lsd_custom[slot] && working.lsd_device[slot]) {
+                const RbLsdChoice *c = lsd_choice_by_id(choices, choice_count, working.lsd_device[slot]);
+                if (c) { tmp = c->device; shown = &tmp; }
+            }
+            int count = working.lsd_custom[slot] ? d->effect_count : (shown ? shown->effect_count : 0);
+            for (int j = 0; j < count && j < 3; ++j) {
+                const RbLsdEffect *ef = &shown->effects[j];
+                char line[260];
+                snprintf(line, sizeof(line),
+                         "  E%d: start %ds  duration %ds  efficacy %d/%d  target %d/%d  condition %d/%d  %u%%",
+                         j + 1, ef->start_time, ef->duration_time, ef->efficacy_id,
+                         ef->efficacy_param, ef->target_id, ef->target_param,
+                         ef->condition_id, ef->condition_param, ef->probability);
+                ui_text_box(50, y + 38 + j * 24, 870, 22, 15, ACCENT, line);
+            }
+            if (!count) ui_text_box(50, y + 38, 870, 22, 15, MUTED, "  No active effects.");
+            if (working.lsd_custom[slot])
+                ui_text_box(36, y + 126, 890, 20, 14, GOLD,
+                            "Custom row/attack data is written to article_nodbg.kst, lsd.tr2 and lsd_str.tr2 on Build.");
+        }
+        ui_text_box(24, 446, 912, 22, 16, GOLD,
+                    "Up/Down slot   Cross choose article   Square custom editor   Triangle clear slot   Circle back");
+        ui_text_box(24, 474, 912, 20, 14, MUTED, note);
+        ui_text_box(24, 502, 912, 22, 14, TEXT, status);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) sel = (sel + 1) & 1;
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) & 1;
+        if (p & SCE_CTRL_CIRCLE) break;
+        if (p & SCE_CTRL_TRIANGLE) {
+            working.lsd_device[sel] = 0; working.lsd_custom[sel] = 0;
+            lsd_mark_dirty();
+            snprintf(note, sizeof(note), "Slot %u cleared.", sel + 1);
+            continue;
+        }
+        if (p & SCE_CTRL_CROSS) {
+            bool as_custom = false;
+            int pick = lsd_choose_slot(choices, choice_count, &as_custom);
+            if (pick == -1) { snprintf(status, sizeof(status), "Link Support Device selection cancelled."); continue; }
+            if (pick == -2) {
+                working.lsd_device[sel] = 0; working.lsd_custom[sel] = 0;
+                lsd_mark_dirty();
+                snprintf(note, sizeof(note), "Slot %u set to none.", sel + 1);
+            } else if (pick == -3 || (pick >= 0 && as_custom)) {
+                if (pick >= 0) {
+                    working.lsd[sel] = choices[pick].device;
+                    if (!working.lsd[sel].effect_count) lsd_default_device(&working.lsd[sel]);
+                    working.lsd_custom[sel] = 1;
+                    lsd_mark_dirty();
+                } else if (!working.lsd_custom[sel]) {
+                    lsd_default_device(&working.lsd[sel]);
+                    working.lsd_custom[sel] = 1;
+                    lsd_mark_dirty();
+                }
+                lsd_custom_editor((int)sel);
+                snprintf(note, sizeof(note), "Slot %u custom device ready.", sel + 1);
+            } else if (pick >= 0 && (unsigned)pick < choice_count) {
+                working.lsd_device[sel] = choices[pick].id;
+                working.lsd_custom[sel] = 0;
+                lsd_mark_dirty();
+                snprintf(note, sizeof(note), "Slot %u set to article %u (%s).", sel + 1,
+                         choices[pick].id, choices[pick].name);
+            }
+        }
+        if (p & SCE_CTRL_SQUARE) {
+            if (!working.lsd_custom[sel] && working.lsd_device[sel]) {
+                const RbLsdChoice *c = lsd_choice_by_id(choices, choice_count, working.lsd_device[sel]);
+                if (c) working.lsd[sel] = c->device;
+            }
+            if (!working.lsd_custom[sel] && !working.lsd[sel].effect_count)
+                lsd_default_device(&working.lsd[sel]);
+            working.lsd_custom[sel] = 1;
+            lsd_mark_dirty();
+            lsd_custom_editor((int)sel);
+            snprintf(note, sizeof(note), "Slot %u custom device ready.", sel + 1);
+        }
+    }
+    rb_game_lsd_devices_free(choices);
 }
 
 static bool save_working_to_drafts(void)
@@ -1295,9 +2005,9 @@ static void open_editor(uint16_t id, bool clone_new)
                  (unsigned)working.field, working.time);
         ui_text_box(26, 44, 640, 22, 16, MUTED, sub);
         for (unsigned r = 0; r < ED_COUNT; ++r) {
-            int y = 64 + (int)r * 33;
-            ui_fill(24, y, 640, 30, r == editor_row ? SELECTED : PANEL);
-            ui_text_box(34, y + 5, 370, 22, 16, TEXT, editor_field_label(r));
+            int y = 62 + (int)r * 31;
+            ui_fill(24, y, 640, 28, r == editor_row ? SELECTED : PANEL);
+            ui_text_box(34, y + 4, 370, 22, 16, TEXT, editor_field_label(r));
             char value[180] = "";
             if (r <= ED_CONTEXT) {
                 const char *s = working.str[0][r];
@@ -1311,9 +2021,16 @@ static void open_editor(uint16_t id, bool clone_new)
                 else snprintf(value, sizeof(value), "%s", working.enemy_dirty ? "edited" : "Cross to inspect");
             }
             else if (r == ED_SPAWNS) snprintf(value, sizeof(value), "Cross to edit/delete quest_flow");
+            else if (r == ED_LINKSUPPORT) {
+                if (working.lsd_dirty)
+                    snprintf(value, sizeof(value), "D1 %s  D2 %s", working.lsd_custom[0] ? "custom" :
+                             (working.lsd_device[0] ? "stock" : "none"),
+                             working.lsd_custom[1] ? "custom" : (working.lsd_device[1] ? "stock" : "none"));
+                else snprintf(value, sizeof(value), "Cross to choose / customise");
+            }
             else if (r == ED_ENEMYDB) snprintf(value, sizeof(value), "%s", enemy_db_count() ? "Cross to browse" : "Cross to load");
             else if (r == ED_AUDIO) snprintf(value, sizeof(value), "%s", working.bgm_dirty ? "replaced (Cross edit)" : "Cross to replace/preview");
-            ui_text_box(400, y + 5, 255, 22, 15, ACCENT, value);
+            ui_text_box(400, y + 4, 255, 22, 15, ACCENT, value);
         }
         ui_map(working.field, 684, 96, 248);
         ui_text_box(684, 160, 250, 24, 16, TEXT, edit_field_name(&working));
@@ -1360,6 +2077,7 @@ static void open_editor(uint16_t id, bool clone_new)
                 }
             } else if (editor_row == ED_ENEMIES) open_enemy_screen();
             else if (editor_row == ED_SPAWNS) open_spawns_screen();
+            else if (editor_row == ED_LINKSUPPORT) open_lsd_screen();
             else if (editor_row == ED_ENEMYDB) open_enemy_db_screen();
             else if (editor_row == ED_AUDIO) open_bgm_screen();
         }

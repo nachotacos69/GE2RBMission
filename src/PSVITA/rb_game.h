@@ -28,6 +28,7 @@ typedef struct {
     unsigned rows;
     uint32_t ids[RB_MAX_ENEMIES];
     char internal[RB_MAX_ENEMIES][64];
+    char model[RB_MAX_ENEMIES][64];
     char display[RB_MAX_ENEMIES][RB_LOCALES][64];
 } RbEnemies;
 
@@ -54,9 +55,39 @@ typedef struct {
     unsigned class_count;
     char class_display[RB_MAX_ENEMIES][64];
     char class_internal[RB_MAX_ENEMIES][64];
+    char class_model[RB_MAX_ENEMIES][64];
     bool bgm_present;
     uint32_t bgm[5];
 } RbEncounter;
+
+
+typedef struct {
+    uint8_t kind;            /* 0 original class, 1 donor replacement/add */
+    uint8_t old_class;
+    uint16_t donor_mission, donor_class;
+    char internal[64];
+    char display[64];
+    char model[64];
+} RbClassOption;
+
+bool rb_game_class_options(RbGame *game, uint16_t module_mission, const RbEdit *edit,
+                           RbClassOption *out, unsigned capacity, unsigned *count,
+                           char *error, size_t error_cap);
+
+typedef struct {
+    uint16_t id;
+    char name[96];
+    char description[256];
+    uint8_t effect_count;
+    uint16_t effect_id[3];
+    RbLsdDevice device;
+} RbLsdChoice;
+
+bool rb_game_lsd_devices(RbGame *game, RbLsdChoice **out, unsigned *count,
+                         char *error, size_t error_cap);
+void rb_game_lsd_devices_free(RbLsdChoice *list);
+bool rb_game_mission_lsd(RbGame *game, uint16_t mission_id, uint16_t out[2],
+                         char *error, size_t error_cap);
 
 bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
                             char *error, size_t error_cap);
