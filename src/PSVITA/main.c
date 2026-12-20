@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.14"
+#define BUILD_VERSION "00.15"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -77,10 +77,17 @@ static const OrderDef order_defs[] = {
     {"Custom",           0, 1, RANKS_DIFFICULTY,  1},
 };
 #define ORDER_COUNT (sizeof(order_defs) / sizeof(order_defs[0]))
+enum { VARIANT_ALL, VARIANT_FREE, VARIANT_STORY };
+static const char *const variant_names[] = {"ALL", "FREE", "STORY"};
+static unsigned variant_filter[ORDER_COUNT];
 enum { SCREEN_ORDERS, SCREEN_RANKS, SCREEN_MISSIONS };
 static unsigned screen, order_sel, rank_sel;
 static unsigned visible_ids[1024], visible_count, selected;
 static unsigned browser_scroll;
+static unsigned order_rank_counts[ORDER_COUNT][16];
+static unsigned order_totals_cached[ORDER_COUNT];
+static unsigned catalog_sorted[2048];
+static bool catalog_sorted_ready;
 
 static const char *const extras_rank_names[15] = {
     "A Real Promise", "The Black Predator", "Tale of the Operators",
@@ -158,34 +165,74 @@ static bool catalog_is_stale_custom_clone(const RcMission *m)
      * mission under Extras > Custom Missions. */
     return m && m->id >= 30000 && m->type == 2 && m->variant == 4 && m->category == 7;
 }
+static unsigned mission_variant(uint16_t id)
+{
+    return id >= 20000 && id < 30000 ? VARIANT_FREE : VARIANT_STORY;
+}
+static void ensure_catalog_sorted(void)
+{
+    if (catalog_sorted_ready) return;
+    for (unsigned i = 0; i < catalog.count && i < 2048; ++i) {
+        unsigned j = i;
+        while (j) {
+            const RcMission *a = &catalog.items[catalog_sorted[j - 1]];
+            const RcMission *b = &catalog.items[i];
+            if (a->order < b->order || (a->order == b->order && a->id <= b->id)) break;
+            catalog_sorted[j] = catalog_sorted[j - 1];
+            --j;
+        }
+        catalog_sorted[j] = i;
+    }
+    catalog_sorted_ready = true;
+}
+static bool mission_matches_order(const RcMission *m, const OrderDef *def, unsigned variant)
+{
+    if (!m || catalog_is_stale_custom_clone(m)) return false;
+    if (m->category < 1 || m->category > 15 || m->category > def->rank_count) return false;
+    if (m->type != def->type) return false;
+    if (variant != VARIANT_ALL && mission_variant(m->id) != variant) return false;
+    return true;
+}
+static unsigned clone_draft_count(void)
+{
+    unsigned count = 0;
+    for (unsigned e = 0; e < edit_count; ++e) if (edits[e].is_clone) ++count;
+    return count;
+}
+static void refresh_order_counts(void)
+{
+    memset(order_rank_counts, 0, sizeof(order_rank_counts));
+    memset(order_totals_cached, 0, sizeof(order_totals_cached));
+    for (unsigned o = 0; o < ORDER_COUNT; ++o) {
+        const OrderDef *def = &order_defs[o];
+        if (def->custom) {
+            unsigned count = clone_draft_count();
+            if (def->rank_count) order_rank_counts[o][1] = count;
+            order_totals_cached[o] = count;
+            continue;
+        }
+        unsigned filter = variant_filter[o];
+        for (unsigned i = 0; i < catalog.count; ++i) {
+            const RcMission *m = catalog.items + i;
+            if (!mission_matches_order(m, def, filter)) continue;
+            order_rank_counts[o][m->category]++;
+        }
+        if (def->type == 2 && def->rank_count >= 7)
+            order_rank_counts[o][7] += clone_draft_count();
+        unsigned total = 0;
+        for (unsigned r = 1; r <= def->rank_count && r < 16; ++r)
+            total += order_rank_counts[o][r];
+        order_totals_cached[o] = total;
+    }
+}
 static unsigned order_rank_count(unsigned order, unsigned rank)
 {
-    const OrderDef *def = &order_defs[order];
-    if (def->custom) {
-        unsigned count = 0;
-        for (unsigned e = 0; e < edit_count; ++e) if (edits[e].is_clone) ++count;
-        return count;
-    }
-    unsigned count = 0;
-    for (unsigned i = 0; i < catalog.count; ++i) {
-        const RcMission *m = catalog.items + i;
-        if (m->id >= 10000 && m->id < 20000) continue; /* hidden from Mission Order */
-        if (catalog_is_stale_custom_clone(m)) continue;
-        const RcMission *twin = catalog_free_twin(&catalog, m);
-        if (twin && twin != m) continue; /* story duplicate of a free mission */
-        if (m->type != def->type || m->category != rank) continue;
-        ++count;
-    }
-    if (!def->custom && def->type == 2 && rank == 7) {
-        for (unsigned e = 0; e < edit_count; ++e) if (edits[e].is_clone) ++count;
-    }
-    return count;
+    if (order >= ORDER_COUNT || rank == 0 || rank > 15) return 0;
+    return order_rank_counts[order][rank];
 }
 static unsigned order_total(unsigned order)
 {
-    unsigned total = 0;
-    for (unsigned r = 1; r <= order_defs[order].rank_count; ++r) total += order_rank_count(order, r);
-    return total;
+    return order < ORDER_COUNT ? order_totals_cached[order] : 0;
 }
 static const char *mission_title(unsigned index)
 {
@@ -195,6 +242,8 @@ static const char *mission_title(unsigned index)
 }
 static void rebuild_visible(void)
 {
+    refresh_order_counts();
+    ensure_catalog_sorted();
     visible_count = 0;
     const OrderDef *def = &order_defs[order_sel];
     if (def->custom) {
@@ -202,13 +251,12 @@ static void rebuild_visible(void)
             if (edits[e].is_clone) visible_ids[visible_count++] = edits[e].id;
     } else {
         unsigned rank = rank_sel + 1;
-        for (unsigned i = 0; i < catalog.count && visible_count < 1024; ++i) {
-            const RcMission *m = catalog.items + i;
-            if (m->id >= 10000 && m->id < 20000) continue;
-            if (catalog_is_stale_custom_clone(m)) continue;
-            const RcMission *twin = catalog_free_twin(&catalog, m);
-            if (twin && twin != m) continue;
+        unsigned filter = variant_filter[order_sel];
+        for (unsigned si = 0; si < catalog.count && si < 2048 && visible_count < 1024; ++si) {
+            const RcMission *m = &catalog.items[catalog_sorted[si]];
             if (m->type != def->type || m->category != rank) continue;
+            if (catalog_is_stale_custom_clone(m)) continue;
+            if (filter != VARIANT_ALL && mission_variant(m->id) != filter) continue;
             visible_ids[visible_count++] = m->id;
         }
         if (def->type == 2 && rank == 7) {
@@ -220,6 +268,13 @@ static void rebuild_visible(void)
     unsigned page = 10;
     if (selected < browser_scroll) browser_scroll = selected;
     if (selected >= browser_scroll + page) browser_scroll = selected - page + 1;
+}
+static void cycle_variant(int direction)
+{
+    if (order_defs[order_sel].custom) return;
+    variant_filter[order_sel] = (variant_filter[order_sel] + (direction > 0 ? 1u : 2u)) % 3u;
+    selected = 0; browser_scroll = 0;
+    rebuild_visible();
 }
 static RbEdit *find_edit(uint16_t id)
 {
@@ -235,17 +290,15 @@ static bool mission_id_is_free(uint16_t id)
 {
     return id >= 20000 && id < 30000;
 }
-/* A story-mission row (base IDs < 10000 or 30000+ duplicates) often shares
- * its exact module slot/title/category with a free-mission row in the
- * 20000..29999 range (560/20560, 31298/21298, ...).  Clones must always use
- * the free row as their reference; the story duplicates are hidden from the
- * clone browser so selecting the free mission cannot silently clone the
- * story version. */
+/* A story-mission row (base IDs < 10000, 10000..19999 or 30000+) often shares
+ * its exact module slot/title/category/rank/field with a free-mission row in
+ * the 20000..29999 range (560/20560, 10815/20815, 31298/21298, ...).  Clones
+ * must always use the free row as their reference, while the editor lists show
+ * every stock story and free variant (optionally filtered with L/R). */
 static const RcMission *catalog_free_twin(const RcCatalog *cat, const RcMission *m)
 {
     if (!cat || !m) return NULL;
     if (mission_id_is_free(m->id)) return m;
-    const RcMission *prefix_match = NULL;
     for (unsigned i = 0; i < cat->count; ++i) {
         const RcMission *c = &cat->items[i];
         if (!mission_id_is_free(c->id)) continue;
@@ -253,9 +306,8 @@ static const RcMission *catalog_free_twin(const RcCatalog *cat, const RcMission 
         if (c->type == m->type && c->variant == m->variant && c->rank == m->rank &&
             c->field == m->field && c->category == m->category)
             return c;
-        if (!prefix_match) prefix_match = c;
     }
-    return prefix_match;
+    return NULL;
 }
 static const RcMission *catalog_free_source(const RcCatalog *cat, const RcMission *m)
 {
@@ -3250,8 +3302,6 @@ static int survival_pick_free(uint16_t current_id, const uint16_t *temp_ids,
     for (unsigned i = 0; i < catalog.count && n < 2048; ++i) {
         const RcMission *m = &catalog.items[i];
         if (catalog_is_stale_custom_clone(m)) continue;
-        const RcMission *twin = catalog_free_twin(&catalog, m);
-        if (twin && twin != m) continue;
         if (m->id == current_id || locked[m->id] || survival_in_list(temp_ids, temp_count, m->id))
             continue;
         cand[n++] = m->id;
@@ -3735,7 +3785,11 @@ static void draw_orders(void)
         ui_text_box(44, y + 8, 620, 26, 20, TEXT, name);
         ui_text_box(760, y + 9, 160, 24, 17, ACCENT, count);
     }
-    ui_text_box(26, 470, 910, 22, 16, GOLD, "Up/Down choose mission order   Cross select rank   Circle exit");
+    char foot[220];
+    snprintf(foot, sizeof(foot),
+             "Up/Down choose mission order   L/R variant: %s   Cross select rank   Circle exit",
+             variant_names[variant_filter[order_sel]]);
+    ui_text_box(26, 470, 910, 22, 16, GOLD, foot);
     ui_button(1, 360, 496, 22); ui_text_box(388, 499, 210, 20, 15, MUTED, "RANKS");
     ui_button(4, 590, 496, 22); ui_text(618, 500, 1.5f, MUTED, "BUILD");
     ui_button(0, 720, 496, 22); ui_text(748, 500, 1.5f, MUTED, "EXIT");
@@ -3747,11 +3801,12 @@ static void draw_ranks(void)
     const OrderDef *def = &order_defs[order_sel];
     ui_begin();
     char title[160], head[200];
-    snprintf(title, sizeof(title), "%s — Select Rank", def->name);
+    snprintf(title, sizeof(title), "%s — Select Rank (%s)", def->name,
+             variant_names[variant_filter[order_sel]]);
     ui_text_box(26, 10, 910, 32, 23, GOLD, title);
-    const char *rhint = "Step 2 / 3 — Up/Down rank   Cross list missions   Circle back";
+    const char *rhint = "Step 2 / 3 — L/R variant: ALL/FREE/STORY   Up/Down rank   Cross list missions   Circle back";
     if (order_defs[order_sel].type == 3 || order_defs[order_sel].type == 5)
-        rhint = "Step 2 / 3 — Up/Down rank   Cross list missions   Circle back   (grayed ranks: unavailable/RNG locked in Mission Order)";
+        rhint = "Step 2 / 3 — L/R variant: ALL/FREE/STORY   Up/Down rank   Cross missions   Circle back   (grayed ranks: unavailable/RNG locked)";
     ui_text_box(26, 46, 910, 22, 16, MUTED, rhint);
     for (unsigned r = 0; r < def->rank_count; ++r) {
         unsigned rank = r + 1;
@@ -3779,12 +3834,13 @@ static void draw_browser(void)
     ui_begin();
     char rl[48], head[220];
     rank_label(order_sel, rank_sel + 1, rl, sizeof(rl));
-    snprintf(head, sizeof(head), "%s  >  %s   %u missions   Drafts: %u",
-             def->name, rl, visible_count, edit_count);
+    snprintf(head, sizeof(head), "%s  >  %s   %u missions   Drafts: %u   [%s]",
+             def->name, rl, visible_count, edit_count,
+             def->custom ? "CUSTOM" : variant_names[variant_filter[order_sel]]);
     ui_text_box(26, 10, 910, 30, 22, GOLD, head);
     ui_text_box(26, 42, 910, 20, 15, MUTED,
                 def->custom ? "Step 3 / 3 — Cross open   Triangle delete draft   Square briefing   Select/Start build   Circle back"
-                            : "Step 3 / 3 — Cross open   Triangle clone/delete draft   Square briefing   Select/Start build   Circle back");
+                            : "Step 3 / 3 — Cross open   Triangle clone/delete draft   Square briefing   L/R variant   Select/Start build   Circle back");
     if (!visible_count) {
         ui_fill(28, 160, 904, 100, PANEL);
         ui_text_box(60, 190, 840, 40, 20, MUTED, def->custom ? "No custom drafts yet. Go back and clone a stock mission with Triangle." : "No missions in this rank.");
@@ -4118,6 +4174,8 @@ int main(void)
         if (screen == SCREEN_ORDERS) {
             if (p & SCE_CTRL_UP) { if (order_sel) --order_sel; else order_sel = ORDER_COUNT - 1; }
             if (p & SCE_CTRL_DOWN) { order_sel = (order_sel + 1) % ORDER_COUNT; }
+            if (p & SCE_CTRL_LTRIGGER) cycle_variant(-1);
+            if (p & SCE_CTRL_RTRIGGER) cycle_variant(1);
             if (p & SCE_CTRL_CROSS) { rank_sel = 0; screen = SCREEN_RANKS; }
             if (p & (SCE_CTRL_START | SCE_CTRL_SELECT)) do_build();
             if (p & SCE_CTRL_CIRCLE) {
@@ -4127,6 +4185,8 @@ int main(void)
             unsigned max_rank = order_defs[order_sel].rank_count;
             if (p & SCE_CTRL_UP) { if (rank_sel) --rank_sel; else rank_sel = max_rank - 1; }
             if (p & SCE_CTRL_DOWN) { rank_sel = (rank_sel + 1) % max_rank; }
+            if (p & SCE_CTRL_LTRIGGER) cycle_variant(-1);
+            if (p & SCE_CTRL_RTRIGGER) cycle_variant(1);
             if (p & SCE_CTRL_CROSS) {
                 selected = 0; browser_scroll = 0; rebuild_visible(); screen = SCREEN_MISSIONS;
             }
@@ -4135,6 +4195,8 @@ int main(void)
         } else {
             if (p & SCE_CTRL_UP) { if (selected) --selected; rebuild_visible(); }
             if (p & SCE_CTRL_DOWN) { if (selected + 1 < visible_count) ++selected; rebuild_visible(); }
+            if (p & SCE_CTRL_LTRIGGER) cycle_variant(-1);
+            if (p & SCE_CTRL_RTRIGGER) cycle_variant(1);
             if (visible_count) {
                 uint16_t id = (uint16_t)visible_ids[selected];
                 if (p & SCE_CTRL_CROSS) open_editor(id, false);

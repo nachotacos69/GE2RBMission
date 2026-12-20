@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.14` is a standalone PS Vita homebrew editor for the North American
+Build `00.15` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.14.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.15.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.14)
+### Mission Order browser (v00.15)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -46,12 +46,20 @@ The browser follows the in-game Mission Order hierarchy:
    (Survival/special ranks), and **Custom** (all visible draft clones).
 2. **Select Rank screen** — Up/Down selects a rank; Cross lists its missions.
    All ranks are shown so missing/empty ranks remain visible and dimmed.
+   **L/R** cycles the mission variant filter (**ALL / FREE / STORY**), which
+   is also available on the order and mission-list screens. Story rows in
+   every stock ID range (including 10000–19999) and free rows are both listed;
+   by default **ALL** is selected. Mission lists are sorted by the game's KST
+   order field (`+0xe2`).
 3. **Mission list** — Up/Down selects a mission; the right panel shows exactly
    one properly cropped 384x96 map banner, localized title/field/objective,
    briefing preview and expected enemy Aragami card icons.
    **Cross** opens the editor, **Triangle** creates a custom clone (or deletes
    the selected clone draft), **Square** opens the 3-language briefing,
-   **Select/Start** builds all saved drafts, **Circle** goes back.
+   **L/R** cycles ALL/FREE/STORY, **Select/Start** builds all saved drafts,
+   **Circle** goes back. Rank and order counts are cached instead of rescanning
+   the whole catalog on every frame, removing the Mission Order/rank screen
+   lag.
 
 Clone rows are type 2/category 7 (`Custom Missions`) so the same clones appear
 under **Extras > Custom Missions** in-game and under **Custom** in the editor.
@@ -162,16 +170,20 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   reads ordering from `+0xe2`, not the clear flag) and a unique save clear
   flag at `+0x16` (`803+` clone ordinal).
 - Free missions are the 20000–29999 rows with `+0xea == 0`; story versions
-  live below 10000 or at 30000+ (for example free 21298 vs story 31298,
-  free 20560 vs story 560). The browser hides story duplicates whose module
-  twin is present, and cloning a story row remaps to the free twin by module
-  prefix. Story-mission clones start from the free row's fields, strings and
-  support-NPC array `+0x11c`; any locale/field the user did not explicitly
+  live below 20000 (including 10000–19999) or at 30000+ (for example free
+  21298 vs story 31298, free 20815 vs story 10815, free 20560 vs story 560).
+  The browser shows all stock story and free variants (default ALL, L/R
+  filters FREE/STORY), and cloning a story row remaps to the free twin by
+  module prefix. Story-mission clones start from the free row's fields, strings
+  and support-NPC array `+0x11c`; any locale/field the user did not explicitly
   edit gets the free twin's localized briefing/title, and clone rows always
   use `+0x08=1`, `+0x0a=0`, `+0xea=0` (no story flag), clear story pointers
   `+0xbc..+0xdf`, and copy only free-mission module defaults (preserving an
   explicitly edited BGM and the clone timer). Clones of an already-free
   mission keep that mission's own strings/module defaults.
+- Keyboard byte captions/logs use integer `%u` formatting instead of newlib's
+  unsupported `%zu`, so capacity/counter text no longer renders as `zu` and
+  subsequent log arguments stay aligned.
 
 ### Build and repack
 
@@ -222,9 +234,15 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   group-5/6 payload that lived inside the old directory region
   (`Parameter_tbl`, `FieldBgm_tbl`, `EventScript_tbl`, `ScriptTr2Field_str`,
   `Table_Musen_*`, and the other per-locale tables) instead of leaving stale
-  offsets behind.
+  offsets behind. Directory entries with zero name parts keep `names_ptr=0`;
+  in particular the group-2 placeholder slot 0 stays byte-identical to the
+  stock module so the game's loader marks it unused instead of attempting to
+  read locator 0 at mission start (the build 00.14 start-of-mission assert).
 - Custom clones use isolated donor-copied modules named
-  `<clone ID>_<field>_CustomNN` (for example `31299_Park_Custom01.res`),
+  `<XXXX>_<field>_CustomNN` where `<XXXX>` is the four-digit suffix of the
+  free-mission donor ID (for example donor 21290 -> `1290_Spiral_tree_39_Custom01.res`,
+  donor 562 -> `562_Park_Custom01.res`; story twins resolve through their
+  free twin such as 31298 -> 21298 -> `1298_EDEN_after_Custom01.res`),
   linked through free `god_game.res` group-0 slots and new
   `MissionModuleID_tbl` entries. `MissionModuleID_tbl` is extended inside each
   stored locale table's directory region (the directory is rebuilt with the
@@ -282,7 +300,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.14.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.15.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
@@ -292,7 +310,7 @@ make patches
   and survival chain fields at `+0x102`/`+0x110`/`+0x112`. Project format 07
   stores per-draft survival root chains; formats 02–06 migrate automatically.
 - Clones use isolated donor copies with identifiers
-  `<clone ID>_<field>_CustomNN`; up to the unused `god_game.res` module slots
+  `<XXXX>_<field>_CustomNN` (four-digit free-mission donor suffix); up to the unused `god_game.res` module slots
   can be assigned in one project, subject to each slot's name-buffer capacity
   (longest stock slot names hold 34 characters).
 - Enemy replacement/addition imports the donor class tables plus its model

@@ -668,18 +668,21 @@ static bool module_add_group2_entries(Buf *mod, const RbRes *res, const NewModul
                 uint32_t parts = rd32g(otoc + 12);
                 uint32_t expanded = rd32g(otoc + 28);
                 if (parts > 16) { ok = false; break; }
-                uint32_t names_at = (uint32_t)nb.size;
-                uint8_t name_zeros[64]; memset(name_zeros, 0, sizeof(name_zeros));
-                if (!buf_append(&nb, name_zeros, parts * 4)) { ok = false; break; }
-                for (uint32_t k = 0; k < parts && ok; ++k) {
-                    if (names_ptr + (k + 1) * 4 > old_data_start) { ok = false; break; }
-                    uint32_t ptr = rd32g(old + names_ptr + k * 4);
-                    if (ptr >= old_data_start) { ok = false; break; }
-                    size_t len = 0;
-                    while (ptr + len < old_data_start && old[ptr + len]) ++len;
-                    uint32_t str_at = (uint32_t)nb.size;
-                    if (!buf_append(&nb, old + ptr, len + 1)) { ok = false; break; }
-                    wr32g(nb.data + names_at + k * 4, str_at);
+                uint32_t names_at = 0;
+                if (parts) {
+                    names_at = (uint32_t)nb.size;
+                    uint8_t name_zeros[64]; memset(name_zeros, 0, sizeof(name_zeros));
+                    if (!buf_append(&nb, name_zeros, parts * 4)) { ok = false; break; }
+                    for (uint32_t k = 0; k < parts && ok; ++k) {
+                        if (names_ptr + (k + 1) * 4 > old_data_start) { ok = false; break; }
+                        uint32_t ptr = rd32g(old + names_ptr + k * 4);
+                        if (ptr >= old_data_start) { ok = false; break; }
+                        size_t len = 0;
+                        while (ptr + len < old_data_start && old[ptr + len]) ++len;
+                        uint32_t str_at = (uint32_t)nb.size;
+                        if (!buf_append(&nb, old + ptr, len + 1)) { ok = false; break; }
+                        wr32g(nb.data + names_at + k * 4, str_at);
+                    }
                 }
                 if (!ok) break;
                 uint32_t toc_new = dir_new[g] + slot * 32;
@@ -3810,8 +3813,8 @@ static bool extend_mission_module_table(Buf *game, const uint32_t *orig_words,
     game->data = newdata;
     game->size = new_size;
     game->cap = new_size;
-    log_write("MissionModuleID_tbl: %u -> %u words in %u locale TOCs, god_game.res %zu bytes",
-              orig_module_count, desired, tables, new_size);
+    log_write("MissionModuleID_tbl: %u -> %u words in %u locale TOCs, god_game.res %u bytes",
+              orig_module_count, desired, tables, (unsigned)new_size);
     return true;
 }
 
@@ -3971,22 +3974,31 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         const char *field_start = first + 1;
         size_t field_len = last > field_start ? (size_t)(last - field_start) : 0;
         size_t old_len = strlen(clones[clone_count].old_ident);
+        /* Custom modules reuse the XXXX part of the free-mission donor ID
+         * (for example donor 21290 -> 1290_Park_Custom01), never the full
+         * clone ID or the full stock 2xxxx value. */
+        uint16_t free_id = 0;
+        if (donor_id >= 20000 && donor_id < 30000 && row[0xea] == 0)
+            free_id = donor_id;
+        else
+            free_id = rb_kst_free_reference_id(&docs[0], donor_id);
+        unsigned module_prefix = (unsigned)((free_id ? free_id : donor_id) % 10000u);
         unsigned custom_index = 1;
         for (;; ++custom_index) {
             char candidate[160];
-            /* Every clone receives a fresh module identity derived from its own
-             * mission ID; the donor prefix must never survive.  Keep it no
-             * longer than the donor identifier so existing name buffers and
-             * embedded TR2 labels can be rewritten safely in place. */
+            /* Every clone receives a fresh module identity derived from its
+             * free-mission donor prefix; the donor prefix must never survive.
+             * Keep it no longer than the donor identifier so existing name
+             * buffers and embedded TR2 labels can be rewritten safely. */
             if (field_len && field_len < 48)
                 snprintf(candidate, sizeof(candidate), "%u_%.*s_Custom%02u",
-                         (unsigned)edits[ei].id, (int)field_len, field_start, custom_index);
+                         module_prefix, (int)field_len, field_start, custom_index);
             else
                 snprintf(candidate, sizeof(candidate), "%u_Custom%02u",
-                         (unsigned)edits[ei].id, custom_index);
+                         module_prefix, custom_index);
             if (strlen(candidate) > old_len) {
                 snprintf(candidate, sizeof(candidate), "%u_Custom%02u",
-                         (unsigned)edits[ei].id, custom_index);
+                         module_prefix, custom_index);
             }
             if (strlen(candidate) > old_len || strlen(candidate) >= sizeof(clones[clone_count].new_ident)) {
                 snprintf(message, message_cap, "Custom module identifier is too long");
@@ -4024,7 +4036,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
                   clones[clone_count].old_ident, (unsigned)donor_slot,
                   clones[clone_count].new_ident, (unsigned)clones[clone_count].slot,
                   (unsigned)clones[clone_count].table_index,
-                  (unsigned)rb_kst_free_reference_id(&docs[0], donor_id));
+                  (unsigned)free_id);
         unused[best] = unused[--unused_count];
         ++clone_count;
     }
@@ -4148,9 +4160,9 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
                 snprintf(message, message_cap, "Cannot append mission.kst locale %d", l); goto done;
             }
         }
-        log_write("KST rebuilt: locales=%d packed=%zu/%zu/%zu expanded=%zu/%zu/%zu blocks=%u/%u/%u",
-                  RB_LOCALES, blob_lens[0], blob_lens[1], blob_lens[2],
-                  new_sizes[0], new_sizes[1], new_sizes[2],
+        log_write("KST rebuilt: locales=%d packed=%u/%u/%u expanded=%u/%u/%u blocks=%u/%u/%u",
+                  RB_LOCALES, (unsigned)blob_lens[0], (unsigned)blob_lens[1], (unsigned)blob_lens[2],
+                  (unsigned)new_sizes[0], (unsigned)new_sizes[1], (unsigned)new_sizes[2],
                   (unsigned)kst_blocks[0], (unsigned)kst_blocks[1], (unsigned)kst_blocks[2]);
 
         /* Result module keeps an identical localized mission.kst used by the
@@ -4352,18 +4364,27 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         if (!rb_res_parse(dlc.data, dlc.size, &dlc_patch_res)) {
             free(dlc.data); snprintf(message, message_cap, "Invalid default_dlc.res after append"); goto done;
         }
+        unsigned dlc_patched = 0;
         for (int l = 0; l < RB_LOCALES; ++l) {
             RbEntry ee;
             if (!rb_res_find(&dlc_patch_res, (uint32_t)l, 2, "mission_dlc_ext.tr2", &ee)) continue;
             if (dlc_patch_res.shared && l > 0) break;
             rb_res_patch(dlc.data, &ee, (12u << 28) | ext_at, (uint32_t)blob_len, (uint32_t)newext_len);
+            ++dlc_patched;
+        }
+        unsigned dlc_expected = dlc_patch_res.shared ? 1u : RB_LOCALES;
+        if (dlc_patched != dlc_expected) {
+            free(dlc.data);
+            snprintf(message, message_cap, "mission_dlc_ext.tr2 TOC update failed (%u/%u locales)",
+                     dlc_patched, dlc_expected);
+            goto done;
         }
         uint32_t block_dlc = 0;
         if (!append_patch(patch_out, &append_pos, dlc.data, dlc.size, &block_dlc)) {
             free(dlc.data); snprintf(message, message_cap, "Cannot append default_dlc.res"); goto done;
         }
-        log_write("mission_dlc_ext.tr2 updated for %u clone(s): %d locale TOC entries, block=%u bytes=%zu",
-                  clone_count, RB_LOCALES, (unsigned)block_dlc, dlc.size);
+        log_write("mission_dlc_ext.tr2 updated for %u clone(s): %u locale TOC entries, block=%u bytes=%u",
+                  clone_count, dlc_patched, (unsigned)block_dlc, (unsigned)dlc.size);
         if (!menu_copy) { menu_copy = malloc(g->menu_size); if (menu_copy) memcpy(menu_copy, g->menu_buf, g->menu_size); }
         if (!menu_copy || !rb_res_patch_all(menu_copy, &g->menu_res, 4, "default_dlc.res",
                                             (6u << 28) | block_dlc, (uint32_t)dlc.size, (uint32_t)dlc.size)) {
@@ -4558,11 +4579,11 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
                                     clones[ci].new_ident, err, sizeof(err))) {
             free(mod.data); snprintf(message, message_cap, "%s", err); goto done;
         }
-        log_write("Clone module %u built: %s -> %s slot=%u table_index=%u bytes=%zu block=%u locales=%d",
+        log_write("Clone module %u built: %s -> %s slot=%u table_index=%u bytes=%u block=%u locales=%d",
                   (unsigned)edits[clones[ci].edit_index].id,
                   clones[ci].old_ident, clones[ci].new_ident,
                   (unsigned)clones[ci].slot, (unsigned)clones[ci].table_index,
-                  mod.size, (unsigned)block_mod, RB_LOCALES);
+                  (unsigned)mod.size, (unsigned)block_mod, RB_LOCALES);
         game_changed = true;
         free(mod.data);
         ++progress_done;

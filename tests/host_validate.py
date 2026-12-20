@@ -47,7 +47,7 @@ def main(root):
         assert len(raw_table) == (722 + 3) * 4
         clone_slot = struct.unpack_from('<I', raw_table, clone_module_index * 4)[0]
         slot_entry = g.game.entries[0][0][clone_slot]
-        assert slot_entry.label == '31299_Park_Custom01.res'
+        assert slot_entry.label == '562_Park_Custom01.res'
         assert tables[0].mission(31299)['title'] == 'Cloned Whetstone'
         assert tables[1].mission(31299)['title'] == 'Clone de Whetstone'
 
@@ -61,7 +61,7 @@ def main(root):
         assert struct.unpack_from('<H', story_row, 0xe2)[0] == 1605
         # 31300 clones free mission 20647 directly (no unrelated ref rewrite).
         story_clone = g.mission_module(31300)
-        assert story_clone.label.endswith('31300_Building_Custom01.res')
+        assert story_clone.label.endswith('647_Building_Custom01.res')
         assert struct.unpack('<5I', story_clone.read_entry(story_clone.find(0, 5, 'FieldBgm_tbl'))) == (10, 11, 200, 13, 14)
         assert struct.unpack('<15I', story_clone.read_entry(story_clone.find(0, 5, 'Parameter_tbl'))) == (
             1800, 0, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -87,7 +87,7 @@ def main(root):
         assert struct.unpack_from('<H', tables[0].rows[31301], 0x16)[0] == 805
         assert struct.unpack_from('<H', tables[0].rows[31301], 0xe2)[0] == 1606
         twin = g.mission_module(31301)
-        assert twin.label.endswith('31301_EDEN_after_Custom01.res')
+        assert twin.label.endswith('1298_EDEN_after_Custom01.res')
         for lang in range(3):
             assert struct.unpack('<5I', twin.read_entry(twin.find(lang, 5, 'FieldBgm_tbl'))) == (209, 36, 264, 38, 39)
             assert struct.unpack('<I', twin.read_entry(twin.find(lang, 5, 'EventScript_tbl'))) == (0xffffffff,)
@@ -150,9 +150,15 @@ def main(root):
         donor = g.mission_module(562)
         clone = g.mission_module(31299)
         assert donor.label.endswith('562_Park_NormalRank01.res')
-        assert clone.label.endswith('31299_Park_Custom01.res')
+        assert clone.label.endswith('562_Park_Custom01.res')
         assert donor.label != clone.label
+        # Group-2 placeholder slot 0 must keep names_ptr=0 so the game's loader
+        # flags it as unused instead of trying to read locator 0 at mission start.
         for lang in range(3):
+            placeholder = clone.entries[lang][2][0]
+            assert placeholder.location == 0
+            assert placeholder.names_ptr == 0
+            assert placeholder.names == ()
             assert struct.unpack_from('<I', clone.read_entry(clone.find(lang, 5, 'Parameter_tbl')), 0)[0] == 2400
             assert struct.unpack('<I', clone.read_entry(clone.find(lang, 5, 'EventScript_tbl')))[0] == 0xffffffff
             assert struct.unpack('<I', clone.read_entry(clone.find(lang, 5, 'FieldID_tbl')))[0] == 13
@@ -173,9 +179,9 @@ def main(root):
             assert '562_Park_NormalRank01' in en_base.label
             assert '562_Park_NormalRank01' in module_entry(donor, lang, 'en_trig_group.tr2').label
             en_clone = module_entry(clone, lang, 'en_base.tr2')
-            assert '31299_Park_Custom01' in en_clone.label
+            assert '562_Park_Custom01' in en_clone.label
             assert '562_Park_NormalRank01' not in en_clone.label
-            assert '31299_Park_Custom01' in module_entry(clone, lang, 'en_trig_group.tr2').label
+            assert '562_Park_Custom01' in module_entry(clone, lang, 'en_trig_group.tr2').label
 
             dtab = read_table(donor, lang, 'en_base.tr2')
             ctab = read_table(clone, lang, 'en_base.tr2')

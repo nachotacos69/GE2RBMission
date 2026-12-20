@@ -35,7 +35,7 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
     char s[1024], preview[1028], caption[80];
     if (!target || !capacity || capacity > sizeof(s)) return false;
     size_t len = strnlen(target, capacity), caret = len;
-    if (len == capacity) { log_error("Keyboard: unterminated input (%zu bytes)", capacity); return false; }
+    if (len == capacity) { log_error("Keyboard: unterminated input (%u bytes)", (unsigned)capacity); return false; }
     memcpy(s, target, len + 1);
     unsigned key = 0, page = 0;
     bool caps = false, shift = false;
@@ -43,13 +43,13 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
     sceCtrlPeekBufferPositive(0, &pad, 1);
     uint32_t previous = pad.buttons, last_held = 0;
     uint64_t repeat_at = 0;
-    log_write("Keyboard open: %s capacity=%zu multiline=%d", title, capacity, multiline);
+    log_write("Keyboard open: %s capacity=%u multiline=%d", title, (unsigned)capacity, multiline);
     for (;;) {
         const char *keys = pages[page];
         unsigned count = (unsigned)strlen(keys);
         ui_begin();
         ui_text_box(30, 20, 630, 30, 22, GOLD, title);
-        snprintf(caption, sizeof(caption), "%zu / %zu bytes", len, capacity - 1);
+        snprintf(caption, sizeof(caption), "%u / %u bytes", (unsigned)len, (unsigned)(capacity - 1));
         ui_text_box(714, 24, 220, 26, 18, TEXT, caption);
         ui_fill(28, 62, 904, 130, FOCUS);
         /* Show a UTF-8-aligned window around the caret for long briefings. */
@@ -91,7 +91,7 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
         previous = held;
         if ((p & SCE_CTRL_CROSS) && key == 43) { log_write("Keyboard cancelled: %s", title); return false; }
         if ((p & SCE_CTRL_START) || ((p & SCE_CTRL_CROSS) && key == 42)) {
-            memcpy(target, s, len + 1); log_write("Keyboard kept: %s bytes=%zu", title, len); return true;
+            memcpy(target, s, len + 1); log_write("Keyboard kept: %s bytes=%u", title, (unsigned)len); return true;
         }
         if (p & SCE_CTRL_SELECT) { page ^= 1; key = 0; }
         else if (p & SCE_CTRL_SQUARE) shift = !shift;
@@ -106,7 +106,7 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
             if (caps != shift && ch >= 'a' && ch <= 'z') ch -= 32;
             memmove(s + caret + 1, s + caret, len - caret + 1);
             s[caret++] = ch; ++len; shift = false;
-        } else if (p & SCE_CTRL_CROSS) log_warn("Keyboard byte limit: %s capacity=%zu", title, capacity);
+        } else if (p & SCE_CTRL_CROSS) log_warn("Keyboard byte limit: %s capacity=%u", title, (unsigned)capacity);
         else if (p & SCE_CTRL_LEFT) { if (key && key != 40) --key; if (key == 41 && !multiline) --key; }
         else if (p & SCE_CTRL_RIGHT) { if (key + 1 < count || (key >= 40 && key < 43)) ++key; if (key == 41 && !multiline) ++key; }
         else if (p & SCE_CTRL_UP) {

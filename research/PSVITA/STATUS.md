@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.14 continuation session)
+Updated: 2026-12-21 (build 00.15 continuation session)
 
 ## Resume here
 
@@ -483,3 +483,49 @@ Updated: 2026-12-20 (build 00.14 continuation session)
   Parameter/Musen/group-6 inline data, all-locale `MissionModuleID_tbl`
   entries and all-locale DLC extension rows. Also validated user format-07
   project `31299` with clean output. `make` publishes 00.14.
+
+
+## 2026-12-21 editor build 00.15 — mission-start crash, UI lists/lag, module naming, DLC checks
+
+- Root cause of the build-00.14 mission-start crash (Vita3K log assert
+  `src/fw/res.c 2878 resFilePath : Locator=0x00000000` in
+  `FUN_810186be` right after loading `god_g000_Field`): the game marks
+  group-2 placeholder entries as unused when their TOC `names_ptr == 0`
+  (`FUN_810180c8`). Rebuilding the custom module directory had assigned a
+  non-zero `names_ptr` to every zero-part entry, so the clone module's group-2
+  slot 0 (`expanded=0x11c0000`, `location=0`) was not skipped and the loader
+  tried to read locator 0 during mission entry. `module_add_group2_entries`
+  now keeps `names_ptr=0` for zero-part entries; rebuilt user project module
+  `1290_Spiral_tree_39_Custom01.res` has placeholder TOC bytes identical to
+  stock `1290_Spiral_tree_39_DlcChallenge67.res` in all three locales, and host
+  validation asserts this invariant.
+- Custom module identifiers now reuse the four-digit `XXXX` suffix of the
+  free-mission donor ID instead of printing the full clone/stock ID: donor
+  21290 -> `1290_Spiral_tree_39_Custom01.res`; story donor 31298 resolves via
+  free twin 21298 -> `1298_EDEN_after_Custom01.res`; donor 562 ->
+  `562_Park_Custom01.res`. Embedded TR2 labels are rewritten from the old
+  donor module identifier to the new identifier.
+- Story/free mission lists fixed: the editor no longer hides IDs 10000–19999
+  or story rows that have a free twin. All stock story and free variants are
+  listed, sorted by the KST Mission Order key `+0xe2`, with an L/R cycle for
+  ALL/FREE/STORY (default ALL) on the order, rank and mission screens; story
+  clones still resolve defaults/strings/module references through the exact
+  free twin. Survival phase picker also stops hiding story twins.
+- Mission Order/rank screen lag fixed: rank/order counts were recomputed per
+  frame with an O(n²) `catalog_free_twin` scan (roughly 90M iterations per
+  frame on the order screen). Counts are now cached in `refresh_order_counts`
+  and invalidated only when drafts/catalog/filter change; `catalog_free_twin`
+  is only used for clone/default resolution and requires exact attribute
+  match instead of an arbitrary prefix fallback.
+- DLC and log fixes: `mission_dlc_ext.tr2` build now verifies all stored
+  locale TOC entries were patched (all 3 in PCSE00789) and logs the real
+  count/size; reference `build_dlc_ext`/`compiler.js` behavior confirmed
+  version 4/type 7 custom rows across the multi-locale table. Newlib `%zu`
+  format strings in `rb_game.c` and `keyboard.c` were replaced with cast `%u`
+  formatting so keyboard captions and build/KST/DLC/module log arguments no
+  longer render as `zu` or shift subsequent values.
+- Verified: `tests/host_rb_test.c` + `tests/host_validate.py` (updated custom
+  module names plus placeholder TOC assertion for all locales),
+  `tests/test_ge2rb_formats.py`, user format-07 project rebuild inspection
+  (module label, placeholder bytes, DLC rows all 3 locales), and `make`
+  publishing `GE2RBMission-00.15.vpk`.
