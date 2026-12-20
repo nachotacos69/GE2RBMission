@@ -685,3 +685,138 @@ bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
     *out = b.data; if (out_len) *out_len = b.size;
     return true;
 }
+
+/* ---------------- Encounter table overrides ---------------- */
+const char *const rb_table_names[RB_TABLE_COUNT] = {
+    "en_base", "en_atk", "en_def", "en_hit_atk", "en_hit_def", "en_mat",
+    "en_oracle", "en_trig_group", "virtual_motion", "quest_flow",
+    "enemy_entry_table", "dig", "en_group"
+};
+int rb_table_index(const char *name)
+{
+    for (int i = 0; i < RB_TABLE_COUNT; ++i) if (!strcmp(rb_table_names[i], name)) return i;
+    return -1;
+}
+int rb_tr2_row_index(const RbTr2 *tr2, uint32_t id)
+{
+    uint32_t ids_pos = 64 + tr2->fields * 20 + 4;
+    if (ids_pos + tr2->count * 4 > tr2->size) return -1;
+    for (uint32_t i = 0; i < tr2->count; ++i) {
+        if (rd32(tr2->data + ids_pos + i * 4) == id) return (int)i;
+    }
+    return -1;
+}
+const RbOverride *rb_override_find(const RbEdit *e, int table, uint32_t row, int column, unsigned offset)
+{
+    for (unsigned i = 0; i < e->override_count && i < RB_MAX_OVERRIDES; ++i) {
+        const RbOverride *v = &e->overrides[i];
+        if (v->table == table && v->row == row && v->column == column && v->offset == offset) return v;
+    }
+    return NULL;
+}
+bool rb_override_set(RbEdit *e, int table, uint32_t row, int column, unsigned offset, const void *value, unsigned size)
+{
+    if (table < 0 || table >= RB_TABLE_COUNT || column < 0 || column > 255 || offset > 255 ||
+        !size || size > RB_OVERRIDE_BYTES) return false;
+    RbOverride *slot = NULL;
+    for (unsigned i = 0; i < e->override_count; ++i) {
+        RbOverride *v = &e->overrides[i];
+        if (v->table == table && v->row == row && v->column == column && v->offset == offset) { slot = v; break; }
+    }
+    if (!slot) {
+        if (e->override_count >= RB_MAX_OVERRIDES) return false;
+        slot = &e->overrides[e->override_count++];
+        memset(slot, 0, sizeof(*slot));
+        slot->table = (uint8_t)table; slot->row = row; slot->column = (uint8_t)column; slot->offset = (uint8_t)offset;
+    }
+    slot->size = (uint8_t)size;
+    memset(slot->value, 0, sizeof(slot->value));
+    memcpy(slot->value, value, size);
+    return true;
+}
+bool rb_override_remove(RbEdit *e, int table, uint32_t row, int column, unsigned offset)
+{
+    for (unsigned i = 0; i < e->override_count; ++i) {
+        RbOverride *v = &e->overrides[i];
+        if (v->table == table && v->row == row && v->column == column && v->offset == offset) {
+            e->overrides[i] = e->overrides[--e->override_count];
+            return true;
+        }
+    }
+    return false;
+}
+bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
+                            const RbOverride *overrides, unsigned override_count,
+                            char *error, size_t error_cap)
+{
+    uint8_t *out = malloc(*size);
+    if (!out) { snprintf(error, error_cap, "Out of memory"); return false; }
+    memcpy(out, *data, *size);
+    RbTr2 cur;
+    if (!rb_tr2_parse(out, *size, &cur)) { free(out); snprintf(error, error_cap, "TR2 parse failed"); return false; }
+    /* Numeric fixed-width byte overrides first. */
+    for (unsigned i = 0; i < override_count; ++i) {
+        const RbOverride *o = overrides + i;
+        if (o->table != table_kind) continue;
+        if (o->column >= cur.fields) { free(out); snprintf(error, error_cap, "Override column out of range"); return false; }
+        if (cur.col[o->column].width == 0) continue;
+        int row = rb_tr2_row_index(&cur, o->row);
+        if (row < 0) { free(out); snprintf(error, error_cap, "Override row %u missing in %s", o->row, rb_table_names[table_kind]); return false; }
+        uint32_t len = 0;
+        const uint8_t *cell = rb_tr2_cell(&cur, o->column, (uint32_t)row, &len);
+        if (!cell || (uint32_t)o->offset + o->size > len) { free(out); snprintf(error, error_cap, "Override past cell end"); return false; }
+        memcpy(out + (cell - out) + o->offset, o->value, o->size);
+    }
+    /* Variable ASCII/UTF-8 string overrides: rebuild that column from cells. */
+    bool done_col[RB_TR2_MAX_COLUMNS]; memset(done_col, 0, sizeof(done_col));
+    for (;;) {
+        int target = -1;
+        for (unsigned i = 0; i < override_count && target < 0; ++i) {
+            const RbOverride *o = overrides + i;
+            if (o->table != table_kind) continue;
+            if (o->column >= cur.fields) continue;
+            if (cur.col[o->column].width != 0) continue;
+            if (o->offset != 0) continue;
+            if (!done_col[o->column]) target = o->column;
+        }
+        if (target < 0) break;
+        done_col[target] = true;
+        uint32_t count = cur.count;
+        char **strings = calloc(count ? count : 1, sizeof(*strings));
+        const char **rep = calloc(count ? count : 1, sizeof(*rep));
+        if (!strings || !rep) { free(strings); free(rep); free(out); snprintf(error, error_cap, "Out of memory"); return false; }
+        bool ok = true;
+        uint32_t ids_pos = 64 + cur.fields * 20 + 4;
+        for (uint32_t r = 0; r < count && ok; ++r) {
+            uint32_t id = rd32(out + ids_pos + r * 4);
+            const RbOverride *hit = NULL;
+            for (unsigned i = 0; i < override_count; ++i) {
+                const RbOverride *o = overrides + i;
+                if (o->table == table_kind && o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
+            }
+            if (hit) {
+                if (!memchr(hit->value, 0, hit->size)) { ok = false; break; }
+                strings[r] = strdup((const char *)hit->value);
+                if (!strings[r]) { ok = false; break; }
+            } else {
+                uint32_t len = 0;
+                const uint8_t *cell = rb_tr2_cell(&cur, target, r, &len);
+                if (!cell) { ok = false; break; }
+                strings[r] = malloc(len + 1);
+                if (!strings[r]) { ok = false; break; }
+                memcpy(strings[r], cell, len); strings[r][len] = 0;
+            }
+            rep[r] = strings[r];
+        }
+        uint8_t *next = NULL; size_t next_len = 0;
+        if (ok) ok = rb_tr2_rebuild(&cur, target, count, rep, &next, &next_len);
+        for (uint32_t r = 0; r < count; ++r) free(strings[r]);
+        free(strings); free(rep);
+        if (!ok) { free(next); free(out); snprintf(error, error_cap, "Cannot rebuild %s column %u", rb_table_names[table_kind], target); return false; }
+        free(out); out = next;
+        if (!rb_tr2_parse(out, next_len, &cur)) { free(out); snprintf(error, error_cap, "Rebuilt TR2 parse failed"); return false; }
+    }
+    free(*data);
+    *data = out; *size = cur.size;
+    return true;
+}

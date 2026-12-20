@@ -107,7 +107,7 @@ def decode_wallpaper_gxt(raw):
     if magic != 0x545847 or ver != 0x10000003:
         raise ValueError('unsupported GXT wallpaper')
     palettes = start + size - p6 * 1024
-    atlas = bytearray(1536 * 768 * 4)
+    atlas = bytearray(2048 * 1024 * 4)
     cols = 4
     for index in range(count):
         at, length, palette, flags, layout, fmt, dims, mip = struct.unpack_from('<8I', raw, 32 + index * 32)
@@ -120,7 +120,7 @@ def decode_wallpaper_gxt(raw):
         by = (index // cols) * 96
         for y in range(96):
             src = data[y * 384:(y + 1) * 384]
-            dest_row = ((by + y) * 1536 + bx) * 4
+            dest_row = ((by + y) * 2048 + bx) * 4
             for x, idx in enumerate(src):
                 b, g, r, a = colors[idx * 4:idx * 4 + 4]
                 atlas[dest_row + x * 4:dest_row + x * 4 + 4] = bytes((r, g, b, a if a else 255))
@@ -134,7 +134,7 @@ def build_maps(game, output):
     atlas = decode_wallpaper_gxt(raw)
     field_map = struct.pack('<72h', *FIELD_PICTURES)
     payload = field_map + atlas
-    header = struct.pack('<8s8I', b'GE2RBM01', 384, 96, 30, 4, 8, 72, 1536, 768)
+    header = struct.pack('<8s8I', b'GE2RBM01', 384, 96, 30, 4, 8, 72, 2048, 1024)
     content = header + struct.pack('<I', fnv(payload)) + payload
     if not output.exists() or output.read_bytes() != content:
         output.write_bytes(content)
@@ -246,6 +246,61 @@ def build_pgf(game, output):
     print('game-font.pgf: none found (system PVF fallback)')
 
 
+
+def build_enemies(game, output):
+    """Enemy database from every game module's localized en_base (locale 0)."""
+    tables = Kst(game.db.read_entry(game.db.find(0, 2, 'mission.kst')), 312)
+    prefix_mission = {}
+    prefix_field = {}
+    for ident in sorted(tables.rows):
+        pref = ident % 10000
+        if pref not in prefix_mission:
+            prefix_mission[pref] = ident
+            prefix_field[pref] = tables.rows[ident][7]
+    modules = game.game.entries[0][0]
+    records = bytearray()
+    for entry in modules:
+        if not entry.label or not entry.label[0].isdigit():
+            continue
+        prefix = int(entry.label.split('_', 1)[0])
+        if prefix not in prefix_mission:
+            continue
+        try:
+            archive = game.game.child(entry)
+            row_entry = next(e for e in archive.entries[0][2] if e.label.endswith('en_base.tr2'))
+            raw = archive.read_entry(row_entry)
+            table = Tr2(raw)
+            cols = {name: i for i, name in enumerate(table.column_list)}
+            def cell(col, row):
+                return table.cell(table.column_list[col], row)
+            def text(col, row):
+                return cell(col, row).rstrip(b'\0').decode('utf-8', 'replace')
+            name_c, res_c, disp_c = cols['en_base_name'], cols['en_base_res_name'], cols['en_base_display_name']
+            limit_c, hp_c = cols['en_base_entry_limit'], cols['en_base_hp']
+            fam_c, genus_c = cols['en_base_family_id'], cols['en_base_genus_id']
+            donor = prefix_mission[prefix]
+            field = prefix_field[prefix]
+            for r, cid in enumerate(table.ids):
+                behavior = text(name_c, r).encode()[:39]
+                model = text(res_c, r).encode()[:47]
+                display = text(disp_c, r).encode()[:63]
+                limit = cell(limit_c, r)[0] if cell(limit_c, r) else 0
+                family = cell(fam_c, r)[0] if cell(fam_c, r) else 0
+                genus = cell(genus_c, r)[0] if cell(genus_c, r) else 0
+                hp_cell = cell(hp_c, r)
+                hp = struct.unpack('<4I', hp_cell) if len(hp_cell) >= 16 else (0, 0, 0, 0)
+                records += struct.pack('<HHBBBBBB4I40s64s48s2x', donor, cid, field, family, genus, limit, 0, 0,
+                                       *hp, behavior, display, model)
+        except Exception:
+            continue
+    payload = bytes(records)
+    header = struct.pack('<8s4I', b'GE2RBE01', 1, len(payload) // 180, 180, fnv(payload))
+    content = header + payload
+    if not output.exists() or output.read_bytes() != content:
+        output.write_bytes(content)
+    print(f'enemies.vdb: {len(payload)//180} enemy classes from {len(prefix_mission)} modules -> {output}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input-root', type=Path, default=Path('/storage/emulated/0/Vita3K/ux0/app/PCSE00789'))
@@ -258,6 +313,7 @@ def main():
         build_maps(game, out / 'maps.vmap')
         build_controls(game, out / 'controls.vbtn')
         build_audio(game, out / 'resources.vdb')
+        build_enemies(game, out / 'enemies.vdb')
         build_pgf(game, out / 'game-font.pgf')
 
 

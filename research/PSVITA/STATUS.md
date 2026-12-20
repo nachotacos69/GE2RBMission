@@ -121,3 +121,25 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   possible alias/indirect field).
 - TR2 schema expansion and mission editing writer plan after loaders confirmed.
 - UI/editor implementation on VitaSDK after format writers are verified.
+
+## 2026-12-20 editor build 00.02
+
+- Fixed startup sceGxm/VitaGL crash: initialize with
+  `vglInitExtended(2 MiB, 960, 544, 8 MiB, SCE_GXM_MULTISAMPLE_NONE)`,
+  `vglWaitVblankStart(GL_TRUE)`, and `sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG)`
+  before `ui_init`/GL calls. Map atlas changed to power-of-two 2048x1024.
+- Added `enemies.vdb` (2,518 donor enemy classes from 722 modules) and runtime
+  Enemy Database browser.
+- Added enemy class detail editor (3-language display name, 4-player HP, entry
+  limit, family, genus) and spawn/encounter editor for `quest_flow.tr2`
+  (all 20 columns inspectable; scalar fields + spawn volume editable; volumes
+  parsed from `geometry_volume.gmvl`).
+- Compiler (`rb_game_build`) now applies generic TR2 overrides to all 3
+  localized copies (en_base, en_trig_group) or shared tables, recompresses each
+  changed table, updates all TOC entries, and repacks the module envelope into
+  `patch.rdp` + the relinked chain. Host test verified HP override in all 3
+  locales and quest class/number/volume overrides.
+- Output: `/storage/emulated/0/GEB_TOOLS/GE2RBMission/GE2RBMission-00.02.vpk`
+  with `data/{catalog.vcat,maps.vmap,resources.vdb,enemies.vdb,controls.vbtn}`.
+- Still open: cross-module enemy replacement/model archive import, quest row
+  add/delete with prerequisite remapping, physical Vita gameplay retest.

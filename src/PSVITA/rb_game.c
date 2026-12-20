@@ -228,6 +228,104 @@ void rb_game_enemies_free(RbEnemies *e)
     memset(e, 0, sizeof(*e));
 }
 
+
+void rb_game_encounter_free(RbEncounter *enc)
+{
+    if (!enc) return;
+    free(enc->module_buf);
+    for (int k = 0; k < RB_TABLE_COUNT; ++k) free(enc->tab[k].data);
+    memset(enc, 0, sizeof(*enc));
+}
+bool rb_game_encounter_load(RbGame *g, uint16_t mission_id, RbEncounter *out,
+                            char *error, size_t error_cap)
+{
+    memset(out, 0, sizeof(*out));
+    out->mission_id = mission_id;
+    char prefix[32];
+    snprintf(prefix, sizeof(prefix), "%u_", (unsigned)(mission_id % 10000));
+    RbEntry me;
+    if (!rb_res_find_prefix(&g->game_res, 0, 0, prefix, &me)) {
+        snprintf(error, error_cap, "No module archive for mission %u", mission_id);
+        return false;
+    }
+    out->module_buf = read_entry_bytes(g, &me, &out->module_size);
+    if (!out->module_buf || !rb_res_parse(out->module_buf, out->module_size, &out->res)) {
+        snprintf(error, error_cap, "Cannot parse mission module for %u", mission_id);
+        rb_game_encounter_free(out); return false;
+    }
+    for (int k = 0; k < RB_TABLE_COUNT; ++k) {
+        char suffix[64];
+        snprintf(suffix, sizeof(suffix), "%s.tr2", rb_table_names[k]);
+        RbEntry e;
+        if (!rb_res_find_endswith(&out->res, 0, 2, suffix, &e)) continue;
+        out->tab[k].data = rb_res_read_inline(&out->res, &e, &out->tab[k].size);
+        if (!out->tab[k].data || !rb_tr2_parse(out->tab[k].data, out->tab[k].size, &out->tab[k].tr2)) {
+            free(out->tab[k].data); out->tab[k].data = NULL; continue;
+        }
+        out->tab[k].present = true;
+        rb_res_label(&out->res, &e, out->labels[k], sizeof(out->labels[k]));
+    }
+    if (out->tab[RB_TAB_EN_BASE].present) {
+        RbTr2 *t = &out->tab[RB_TAB_EN_BASE].tr2;
+        int disp = rb_tr2_column(t, "en_base_display_name");
+        int name = rb_tr2_column(t, "en_base_name");
+        out->class_count = t->count < RB_MAX_ENEMIES ? t->count : RB_MAX_ENEMIES;
+        for (unsigned r = 0; r < out->class_count; ++r) {
+            if (disp >= 0) rb_tr2_text(t, disp, r, out->class_display[r], 64);
+            if (name >= 0) rb_tr2_text(t, name, r, out->class_internal[r], 64);
+        }
+    }
+    RbEntry ve;
+    if (rb_res_find_endswith(&out->res, 0, 2, "geometry_volume.gmvl", &ve)) {
+        size_t vsz = 0;
+        uint8_t *vdata = rb_res_read_inline(&out->res, &ve, &vsz);
+        if (vdata) {
+            char token[128]; size_t n = 0;
+            for (size_t i = 0; i <= vsz; ++i) {
+                unsigned char c = i < vsz ? vdata[i] : 0;
+                if (c >= 32 && c < 127 && n + 1 < sizeof(token)) token[n++] = (char)c;
+                else {
+                    token[n] = 0; n = 0;
+                    if (token[0] && strstr(token, "_Enemy_Entry_") && strncmp(token, "RUN_", 4) != 0) {
+                        bool dup = false;
+                        for (unsigned v = 0; v < out->volume_count; ++v) if (!strcmp(out->volumes[v], token)) dup = true;
+                        if (!dup && out->volume_count < 48 && strlen(token) < 64)
+                            snprintf(out->volumes[out->volume_count++], 64, "%s", token);
+                    }
+                }
+            }
+            free(vdata);
+        }
+    }
+    return true;
+}
+void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit)
+{
+    if (!enc || !edit) return;
+    for (int k = 0; k < RB_TABLE_COUNT; ++k) {
+        if (!enc->tab[k].present) continue;
+        bool any = false;
+        for (unsigned i = 0; i < edit->override_count; ++i)
+            if (edit->overrides[i].table == k) any = true;
+        if (!any) continue;
+        char err[128] = "";
+        if (rb_tr2_apply_overrides(&enc->tab[k].data, &enc->tab[k].size, k,
+                                   edit->overrides, edit->override_count, err, sizeof(err))) {
+            rb_tr2_parse(enc->tab[k].data, enc->tab[k].size, &enc->tab[k].tr2);
+        } else log_warn("Encounter preview override: %s", err);
+    }
+    if (enc->tab[RB_TAB_EN_BASE].present) {
+        RbTr2 *t = &enc->tab[RB_TAB_EN_BASE].tr2;
+        int disp = rb_tr2_column(t, "en_base_display_name");
+        int name = rb_tr2_column(t, "en_base_name");
+        enc->class_count = t->count < RB_MAX_ENEMIES ? t->count : RB_MAX_ENEMIES;
+        for (unsigned r = 0; r < enc->class_count; ++r) {
+            if (disp >= 0) rb_tr2_text(t, disp, r, enc->class_display[r], 64);
+            if (name >= 0) rb_tr2_text(t, name, r, enc->class_internal[r], 64);
+        }
+    }
+}
+
 static bool append_patch(FILE *out, uint64_t *pos, const uint8_t *data, size_t size, uint32_t *block)
 {
     uint64_t aligned = (*pos + 2047u) & ~(uint64_t)2047u;
@@ -375,60 +473,129 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
         free(new_db); new_db = NULL;
     }
 
-    /* 2. Rebuild mission module archives for localized enemy display-name edits. */
+    /* 2. Rebuild mission module archives for enemy/encounter edits. */
     uint16_t done_prefix[RB_MAX_EDITS]; unsigned done_count = 0;
     for (unsigned ei = 0; ei < edit_count; ++ei) {
-        if (!edits[ei].enemy_dirty || !edits[ei].enemy_count) continue;
+        if (!edits[ei].enemy_dirty) continue;
+        if (!edits[ei].override_count && !edits[ei].enemy_count) continue;
         uint16_t prefix = (uint16_t)(edits[ei].id % 10000);
         bool already = false;
         for (unsigned k = 0; k < done_count; ++k) if (done_prefix[k] == prefix) already = true;
         if (already) continue;
         done_prefix[done_count++] = prefix;
-        RbEnemies en;
+        RbEncounter enc;
         char err[160] = "";
-        if (!rb_game_enemies_load(g, edits[ei].id, &en, err, sizeof(err))) {
+        if (!rb_game_encounter_load(g, edits[ei].id, &enc, err, sizeof(err))) {
             snprintf(message, message_cap, "%s", err); goto done;
         }
         Buf mod = {0};
         bool mod_changed = false;
-        if (!buf_append(&mod, en.module_buf, en.module_size)) {
-            rb_game_enemies_free(&en); snprintf(message, message_cap, "Out of memory"); goto done;
+        if (!buf_append(&mod, enc.module_buf, enc.module_size)) {
+            rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done;
         }
-        int display_col[RB_LOCALES];
-        for (int l = 0; l < RB_LOCALES; ++l) display_col[l] = rb_tr2_column(&en.tr2[l], "en_base_display_name");
-        for (int l = 0; l < RB_LOCALES; ++l) {
-            char names[RB_MAX_ENEMIES][64];
-            for (unsigned r = 0; r < en.rows; ++r) {
-                snprintf(names[r], sizeof(names[r]), "%s", en.display[r][l]);
-                for (unsigned k = 0; k < edit_count; ++k) {
-                    if (!edits[k].enemy_dirty || edits[k].id % 10000 != prefix) continue;
-                    if (r < edits[k].enemy_count) snprintf(names[r], sizeof(names[r]), "%s", edits[k].enemy[r][l]);
+        for (int k = 0; k < RB_TABLE_COUNT; ++k) {
+            if (!enc.tab[k].present) continue;
+            bool has_override = false, has_display = false;
+            for (unsigned j = 0; j < edit_count; ++j) {
+                if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix) continue;
+                for (unsigned o = 0; o < edits[j].override_count; ++o)
+                    if (edits[j].overrides[o].table == k) has_override = true;
+                if (k == RB_TAB_EN_BASE && edits[j].enemy_count) has_display = true;
+            }
+            if (!has_override && !has_display) continue;
+            char suffix[64];
+            snprintf(suffix, sizeof(suffix), "%s.tr2", rb_table_names[k]);
+            RbEntry e0;
+            if (!rb_res_find_endswith(&enc.res, 0, 2, suffix, &e0)) continue;
+            bool localized = false;
+            for (int l = 1; l < RB_LOCALES; ++l) {
+                RbEntry el;
+                if (rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &el) && el.location != e0.location) localized = true;
+            }
+            if (localized) {
+                for (int l = 0; l < RB_LOCALES; ++l) {
+                    RbEntry ee;
+                    if (!rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &ee)) {
+                        free(mod.data); rb_game_encounter_free(&enc);
+                        snprintf(message, message_cap, "Localized %s missing in locale %d", rb_table_names[k], l); goto done;
+                    }
+                    size_t tsz = 0;
+                    uint8_t *td = rb_res_read_inline(&enc.res, &ee, &tsz);
+                    if (!td) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot read %s", rb_table_names[k]); goto done; }
+                    if (has_override) {
+                        for (unsigned j = 0; j < edit_count; ++j) {
+                            if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix || !edits[j].override_count) continue;
+                            if (!rb_tr2_apply_overrides(&td, &tsz, k, edits[j].overrides, edits[j].override_count, err, sizeof(err))) {
+                                free(td); free(mod.data); rb_game_encounter_free(&enc);
+                                snprintf(message, message_cap, "%s", err); goto done;
+                            }
+                        }
+                    }
+                    if (k == RB_TAB_EN_BASE && has_display) {
+                        RbTr2 t;
+                        if (!rb_tr2_parse(td, tsz, &t)) { free(td); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "en_base parse failed"); goto done; }
+                        int disp_col = rb_tr2_column(&t, "en_base_display_name");
+                        if (disp_col < 0 || t.count > RB_MAX_ENEMIES) { free(td); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "en_base display column invalid"); goto done; }
+                        char names[RB_MAX_ENEMIES][64]; const char *rep[RB_MAX_ENEMIES];
+                        char orig_names[RB_MAX_ENEMIES][64];
+                        for (uint32_t r = 0; r < t.count; ++r) {
+                            rb_tr2_text(&t, disp_col, r, orig_names[r], 64);
+                            snprintf(names[r], sizeof(names[r]), "%s", orig_names[r]);
+                            for (unsigned j = 0; j < edit_count; ++j) {
+                                if (!edits[j].enemy_dirty || !edits[j].enemy_count || edits[j].id % 10000 != prefix) continue;
+                                if (r < edits[j].enemy_count) snprintf(names[r], sizeof(names[r]), "%s", edits[j].enemy[r][l]);
+                            }
+                            rep[r] = names[r];
+                        }
+                        uint8_t *next = NULL; size_t next_len = 0;
+                        if (!rb_tr2_rebuild(&t, disp_col, t.count, rep, &next, &next_len)) {
+                            free(td); free(mod.data); rb_game_encounter_free(&enc);
+                            snprintf(message, message_cap, "Cannot rebuild en_base locale %d", l); goto done;
+                        }
+                        free(td); td = next; tsz = next_len;
+                    }
+                    size_t blob_len = 0;
+                    uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
+                    free(td);
+                    if (!blob) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot compress %s", rb_table_names[k]); goto done; }
+                    if (!buf_pad(&mod, 16)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
+                    uint32_t new_at = (uint32_t)mod.size;
+                    if (!buf_append(&mod, blob, blob_len)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
+                    free(blob);
+                    rb_res_patch(mod.data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
+                    mod_changed = true;
                 }
+            } else {
+                uint8_t *td = malloc(enc.tab[k].size);
+                size_t tsz = enc.tab[k].size;
+                if (!td) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
+                memcpy(td, enc.tab[k].data, tsz);
+                if (has_override) {
+                    for (unsigned j = 0; j < edit_count; ++j) {
+                        if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix || !edits[j].override_count) continue;
+                        if (!rb_tr2_apply_overrides(&td, &tsz, k, edits[j].overrides, edits[j].override_count, err, sizeof(err))) {
+                            free(td); free(mod.data); rb_game_encounter_free(&enc);
+                            snprintf(message, message_cap, "%s", err); goto done;
+                        }
+                    }
+                }
+                size_t blob_len = 0;
+                uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
+                free(td);
+                if (!blob) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot compress %s", rb_table_names[k]); goto done; }
+                if (!buf_pad(&mod, 16)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
+                uint32_t new_at = (uint32_t)mod.size;
+                if (!buf_append(&mod, blob, blob_len)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
+                free(blob);
+                for (int l = 0; l < RB_LOCALES; ++l) {
+                    RbEntry ee;
+                    if (rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &ee))
+                        rb_res_patch(mod.data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
+                }
+                mod_changed = true;
             }
-            const char *rep[RB_MAX_ENEMIES];
-            for (unsigned r = 0; r < en.rows; ++r) rep[r] = names[r];
-            uint8_t *tr2_new = NULL; size_t tr2_len = 0;
-            if (!rb_tr2_rebuild(&en.tr2[l], display_col[l], en.rows, rep, &tr2_new, &tr2_len)) {
-                free(mod.data); rb_game_enemies_free(&en);
-                snprintf(message, message_cap, "Cannot rebuild localized en_base.tr2"); goto done;
-            }
-            size_t blob_len = 0;
-            uint8_t *blob = rb_blz4_encode(tr2_new, tr2_len, &blob_len);
-            free(tr2_new);
-            if (!blob) { free(mod.data); rb_game_enemies_free(&en); snprintf(message, message_cap, "Cannot compress en_base.tr2"); goto done; }
-            if (!buf_pad(&mod, 16)) { free(blob); free(mod.data); rb_game_enemies_free(&en); snprintf(message, message_cap, "Out of memory"); goto done; }
-            uint32_t new_at = (uint32_t)mod.size;
-            if (!buf_append(&mod, blob, blob_len)) { free(blob); free(mod.data); rb_game_enemies_free(&en); snprintf(message, message_cap, "Out of memory"); goto done; }
-            free(blob);
-            RbEntry ee;
-            if (!rb_res_find_endswith(&en.res, (uint32_t)l, 2, "en_base.tr2", &ee) &&
-                !rb_res_find(&en.res, (uint32_t)l, 2, "en_base.tr2", &ee)) {
-                free(mod.data); rb_game_enemies_free(&en); snprintf(message, message_cap, "en_base entry missing"); goto done;
-            }
-            rb_res_patch(mod.data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tr2_len);
-            mod_changed = true;
         }
-        rb_game_enemies_free(&en);
+        rb_game_encounter_free(&enc);
         if (mod_changed) {
             uint32_t block_mod = 0;
             if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {

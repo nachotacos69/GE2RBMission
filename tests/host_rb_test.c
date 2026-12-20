@@ -32,6 +32,13 @@ int main(void)
     for (unsigned r = 0; r < en.rows; ++r)
         for (int l = 0; l < RB_LOCALES; ++l) snprintf(e->enemy[r][l], 64, "%s", en.display[r][l]);
     if (en.rows) snprintf(e->enemy[0][0], 64, "Renamed Boxfish");
+    /* Override enemy 1 HP to 123456 and quest row 1 class/count/volume. */
+    uint8_t hpv[4] = {0x40,0xe2,0x01,0x00};
+    rb_override_set(e, RB_TAB_EN_BASE, en.ids[0], 4, 0, hpv, 4);
+    uint8_t cls = 2, num = 3;
+    rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 12, 0, &cls, 1);
+    rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 13, 0, &num, 1);
+    rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 14, 0, "FIX_Enemy_Entry_0008", 21);
     rb_game_enemies_free(&en);
     RbEdit *c = &edits[1];
     c->id = 10562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;

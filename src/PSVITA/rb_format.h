@@ -13,6 +13,23 @@
 #define RB_MAX_ENEMIES 12
 #define RB_MAX_EDITS 64
 #define RB_MAX_ICONS 64
+#define RB_MAX_OVERRIDES 64
+#define RB_OVERRIDE_BYTES 40
+#define RB_TABLE_COUNT 13
+
+enum {
+    RB_TAB_EN_BASE = 0, RB_TAB_EN_ATK, RB_TAB_EN_DEF, RB_TAB_EN_HIT_ATK,
+    RB_TAB_EN_HIT_DEF, RB_TAB_EN_MAT, RB_TAB_EN_ORACLE, RB_TAB_EN_TRIG_GROUP,
+    RB_TAB_VIRTUAL_MOTION, RB_TAB_QUEST_FLOW, RB_TAB_ENEMY_ENTRY,
+    RB_TAB_DIG, RB_TAB_EN_GROUP
+};
+extern const char *const rb_table_names[RB_TABLE_COUNT];
+
+typedef struct {
+    uint32_t row;            /* TR2 record ID */
+    uint8_t table, column, offset, size;
+    uint8_t value[RB_OVERRIDE_BYTES];
+} RbOverride;
 
 /* Editable mission draft. Strings are UTF-8 and limited to the capacities
  * copied by godDB_copyMissionFromDB: title 64, briefing 800, labels 80. */
@@ -22,13 +39,15 @@ typedef struct {
     uint8_t is_clone;
     uint8_t kst_dirty;       /* row/string changes need KST rebuild */
     uint8_t meta_dirty;      /* time/type/variant/rank/field changed */
-    uint8_t enemy_dirty;     /* TR2 display-name edits present */
+    uint8_t enemy_dirty;     /* module/encounter edits present */
     uint16_t time;
     uint8_t type, variant, rank, field;
     uint8_t enemy_count;
-    uint8_t reserved[3];
+    uint8_t override_count;
+    uint8_t reserved[2];
     char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
     char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+    RbOverride overrides[RB_MAX_OVERRIDES];
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)
@@ -106,9 +125,18 @@ typedef struct {
 
 bool rb_tr2_parse(uint8_t *data, size_t size, RbTr2 *out);
 int rb_tr2_column(const RbTr2 *tr2, const char *name);
+int rb_tr2_row_index(const RbTr2 *tr2, uint32_t id);
 const uint8_t *rb_tr2_cell(const RbTr2 *tr2, int col, uint32_t row, uint32_t *len);
 const char *rb_tr2_text(const RbTr2 *tr2, int col, uint32_t row, char *buf, size_t cap);
 bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
                     const char *const replacement[], uint8_t **out, size_t *out_len);
+int rb_table_index(const char *name);
+bool rb_override_set(RbEdit *edit, int table, uint32_t row, int column,
+                     unsigned offset, const void *value, unsigned size);
+bool rb_override_remove(RbEdit *edit, int table, uint32_t row, int column, unsigned offset);
+const RbOverride *rb_override_find(const RbEdit *edit, int table, uint32_t row, int column, unsigned offset);
+bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
+                            const RbOverride *overrides, unsigned override_count,
+                            char *error, size_t error_cap);
 
 #endif

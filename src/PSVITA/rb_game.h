@@ -35,6 +35,32 @@ bool rb_game_enemies_load(RbGame *game, uint16_t mission_id, RbEnemies *out,
                           char *error, size_t error_cap);
 void rb_game_enemies_free(RbEnemies *enemies);
 
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    RbTr2 tr2;
+    bool present;
+} RbEncTable;
+
+typedef struct {
+    uint8_t *module_buf;
+    size_t module_size;
+    RbRes res;
+    uint16_t mission_id;
+    RbEncTable tab[RB_TABLE_COUNT];
+    char labels[RB_TABLE_COUNT][160];
+    unsigned volume_count;
+    char volumes[48][64];
+    unsigned class_count;
+    char class_display[RB_MAX_ENEMIES][64];
+    char class_internal[RB_MAX_ENEMIES][64];
+} RbEncounter;
+
+bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
+                            char *error, size_t error_cap);
+void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit);
+void rb_game_encounter_free(RbEncounter *enc);
+
 bool rb_game_build(RbGame *game, const RbEdit *edits, unsigned edit_count,
                    char *message, size_t message_cap);
 

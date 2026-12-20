@@ -203,7 +203,7 @@ int ui_load_maps(const char *path)
     if (!file) { log_write("Map atlas unavailable: %s", path); return 0; }
     uint8_t header[44];
     const unsigned tile_w = 384, tile_h = 96, tiles = 30, cols = 4, rows = 8, fields = 72;
-    const unsigned aw = 1536, ah = 768;
+    const unsigned aw = 2048, ah = 1024;
     const unsigned payload = fields * 2 + aw * ah * 4;
     if (fread(header, 1, sizeof(header), file) != sizeof(header) || memcmp(header, "GE2RBM01", 8)) {
         fclose(file); log_write("Invalid GE2RB map atlas header"); return 0;
