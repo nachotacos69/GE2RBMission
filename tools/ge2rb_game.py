@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Open the active PCSE00789 game resource chain read-only."""
 from pathlib import Path
+import struct
 from vita_res import Res, Store
 from vita_paths import game_root
 
@@ -30,13 +31,26 @@ class GameTree:
         self.result = self.game.child(self.game.find(0, 0, 'god_g998_Result.res'))
 
     def mission_module(self, mission_id, lang=0):
-        # Mission module archives are named <mission_id % 10000>_<map>_<rank>.res
-        # (higher mission ID digits select the expansion/DLC mission slot).
-        prefix = f'{mission_id % 10000}_'
-        hits = [e for e in self.game.entries[lang][0] if e.label.startswith(prefix)]
-        if len(hits) != 1:
-            raise ValueError(f'mission {mission_id}: expected one module archive, got {len(hits)}')
-        return self.game.child(hits[0])
+        # PCSE00789 resolves the module through mission.kst row +0xe0 into
+        # god_game.res group-5 MissionModuleID_tbl, whose word is the group-0
+        # module archive slot. Custom clones therefore need independent slots.
+        if not hasattr(self, '_mission_rows'):
+            from ge2rb_kst import Kst
+            self._mission_tables = [Kst(self.db.read_entry(self.db.find(l, 2, 'mission.kst')), 312)
+                                    for l in range(self.db.lang_count)]
+            self._mission_rows = self._mission_tables[0].rows
+        row = self._mission_rows.get(mission_id)
+        if row is None:
+            raise ValueError(f'mission {mission_id} not found in mission.kst')
+        index = struct.unpack_from('<H', row, 0xe0)[0]
+        raw = self.game.read_entry(self.game.find(lang, 5, 'MissionModuleID_tbl'))
+        if index * 4 + 4 > len(raw):
+            raise ValueError(f'mission {mission_id}: module index {index} out of range')
+        slot = struct.unpack_from('<I', raw, index * 4)[0]
+        entries = self.game.entries[lang][0]
+        if slot >= len(entries):
+            raise ValueError(f'mission {mission_id}: module slot {slot} out of range')
+        return self.game.child(entries[slot])
 
     def close(self):
         for stream in self.streams.values():

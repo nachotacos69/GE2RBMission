@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only checks for PCSE00789 RES/blz4/TR2/KST containers."""
 import hashlib
+import struct
 import sys
 from pathlib import Path
 
@@ -58,6 +59,25 @@ def main():
         assert game.mission_module(10815).label.endswith('815_Dam_NormalRank07.res')
         assert game.mission_module(20853).label.endswith('853_EDEN_after_DlcChallenge25.res')
         assert game.mission_module(31298).label.endswith('1298_EDEN_after_DlcChallenge675.res')
+        # Every KST row binds through +0xe0 -> MissionModuleID_tbl -> group-0 slot.
+        module_table = struct.unpack_from(
+            f'<{len(game.game.read_entry(game.game.find(0, 5, "MissionModuleID_tbl"))) // 4}I',
+            game.game.read_entry(game.game.find(0, 5, 'MissionModuleID_tbl')))
+        for ident, row in tables[0].rows.items():
+            index = struct.unpack_from('<H', row, 0xe0)[0]
+            assert index < len(module_table)
+            slot = module_table[index]
+            label = game.game.entries[0][0][slot].label
+            assert label.startswith(f'{ident % 10000}_'), (ident, label)
+        # Unused Mission Order category label and data-driven Survival chain fields.
+        for lang in range(3):
+            text = Tr2(game.game.read_entry(game.game.find(
+                lang, 2, 'data-GameData-game-db-source_code_text-Tr2-source_code_text.tr2')))
+            assert text.cell_by_id('source_code_text', 1096).decode('utf-16le').rstrip('\0')
+        row = tables[0].rows[20857]
+        assert struct.unpack_from('<H', row, 0x110)[0] == 4
+        assert struct.unpack_from('<4H', row, 0x102) == (20858, 20859, 20861, 20862)
+        assert struct.unpack_from('<H', row, 0x112)[0] == 1
         tree = game.game.child(game.game.find(0, 0, 'god_game_tree_rls.res'))
         assert tree.table_count == 1 and tree.lang_count == 3
         assert [e.label for e in tree.entries[2][1]] == ['tree.self']

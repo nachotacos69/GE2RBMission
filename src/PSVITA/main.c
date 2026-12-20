@@ -24,7 +24,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.02"
+#define BUILD_VERSION "00.03"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 #endif
@@ -138,6 +138,7 @@ static const char *edit_field_name(const RbEdit *e)
 {
     return e->str[0][ED_FIELDNAME];
 }
+static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out);
 static bool save_project(void)
 {
     size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
@@ -165,6 +166,7 @@ static void load_project(void)
     if (count && fread(edits, sizeof(RbEdit), count, f) != count) { fclose(f); return; }
     fclose(f);
     edit_count = count;
+    bool migrated = false;
     for (unsigned i = 0; i < edit_count; ++i) {
         edits[i].str[0][0][RB_MAX_STR - 1] = 0;
         for (int l = 0; l < RB_LOCALES; ++l)
@@ -178,7 +180,16 @@ static void load_project(void)
             RbOverride *ov = &edits[i].overrides[oi];
             if (ov->table >= RB_TABLE_COUNT || ov->size == 0 || ov->size > RB_OVERRIDE_BYTES) { ov->size = 0; }
         }
+        if (edits[i].is_clone && edits[i].id >= 10000 && edits[i].id < 20000) {
+            uint16_t moved = 0;
+            if (choose_clone_id_excluding(edits[i].donor, edits[i].id, &moved)) {
+                log_write("Migrated hidden clone ID %u to %u", edits[i].id, moved);
+                edits[i].id = moved;
+                migrated = true;
+            }
+        }
     }
+    if (migrated) save_project();
     log_write("Loaded %u saved mission drafts", edit_count);
 }
 static bool ensure_game(char *err, size_t errcap)
@@ -192,19 +203,25 @@ static bool ensure_game(char *err, size_t errcap)
     }
     return true;
 }
-static bool choose_clone_id(uint16_t donor, uint16_t *out)
+static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out)
 {
+    (void)donor;
     uint16_t max_id = 0;
     for (unsigned i = 0; i < catalog.count; ++i) if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
-    unsigned base = donor % 10000;
-    for (unsigned k = 0; k < 4; ++k) {
-        unsigned cand = base + k * 10000u;
-        if (cand < 1 || cand > max_id || cand > 65535 || cand == donor) continue;
-        if (rc_find(&catalog, (uint16_t)cand) || find_edit((uint16_t)cand)) continue;
+    /* Mission Order ignores IDs 10000..19999 and accepts 30000..39999 for
+     * non-type-2 missions; stay inside the stock KST bitmap max ID. */
+    for (unsigned cand = 30000; cand <= max_id && cand <= 65535; ++cand) {
+        if (rc_find(&catalog, (uint16_t)cand)) continue;
+        RbEdit *existing = find_edit((uint16_t)cand);
+        if (existing && (uint16_t)cand != skip_id) continue;
         *out = (uint16_t)cand;
         return true;
     }
     return false;
+}
+static bool choose_clone_id(uint16_t donor, uint16_t *out)
+{
+    return choose_clone_id_excluding(donor, 0, out);
 }
 
 static bool confirm_yesno(const char *message)

@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.02` is a standalone PS Vita homebrew editor for the North American
+Build `00.03` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.02.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.03.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -65,32 +65,67 @@ On Vita3K / a combined decrypted tree, the editor falls back to
   `GameBgm_tbl` and 49 `mission_bgm.tr2` sets. The runtime locates the
   embedded RIFF/AT9 payload inside the external `data_X/*.nus3bank` file and
   decodes/plays it through `sceAtrac` + `sceAudioOut`.
-- Build: rebuilds the three localized `mission.kst` tables and localized
-  `en_base.tr2` copies, appends them to the relevant Pres envelopes with
-  updated directory entries, and repacks the parent chain
-  (`default_db.res -> god_g999_Base.res -> god_game.res -> god_menu.res ->
-  system_update.res`) into `ux0:rePatch/PCSE00789/patch.rdp` and
-  `system_update.res`. All directory changes are applied to all stored locale
-  tables atomically; staged files are verified before publication.
+- Build: rebuilds the three localized `mission.kst` tables, localized
+  `en_base.tr2` copies, `source_code_text.tr2` category labels, and the
+  parent chain (`default_db.res -> god_g999_Base.res -> god_game.res ->
+  god_menu.res -> system_update.res`) into `ux0:rePatch/PCSE00789/patch.rdp`
+  and `system_update.res`. All directory changes are applied to all stored
+  locale tables atomically; staged files are verified before publication.
+- **Custom clone modules (v00.03):** clones no longer reuse or mutate the
+  donor mission module. Each clone gets its own module archive and identifier
+  `<ID>_<FIELD>_Custom<NN>` in generation order (for example
+  `562_Park_Custom01.res`), with internal TR2 labels rewritten to
+  `data-GameData-mission-562_Park_Custom01-db-enemy-Tr2-en_base.tr2` etc.
+  The module archive is copied from the donor, preserving all field assets
+  (`NPC.fpth`, `npc_ai_seq.nas`, `col.ml`, `geometry_volume.gmvl`, `.stbl` and
+  others), and is linked through a free `god_game.res` group-0 slot +
+  appended `MissionModuleID_tbl` entry. Clone KST rows store the real
+  `+0xe0` module-table index. Stock mission edits still update their shared
+  module slot as before.
+- **Mission Order / custom category:** mission modules and KST rows are now
+  resolved through `mission.kst` row `+0xe0` -> `MissionModuleID_tbl` ->
+  `god_game.res` group-0 slot. Clone IDs are allocated in `30000..31298`
+  (Mission Order ignores `10000..19999`); old `10xxx` clone drafts are
+  migrated on load. Clone rows use mission type `2` ("Extras") and unused
+  category `7` (label index 6, `source_code_text` row 1096, "Category 6"),
+  which the compiler rewrites to **Custom Missions** in all 3 locales.
+- **Executable patch output:** `make patches` writes a guarded, FSELF-wrapped
+  `missionorder.self` using the supplied FAGDec `self_auth.bin` authority
+  (`0x210000101cca0315`) to
+  `GEB_TOOLS/GE2RBMission/patches/PCSE00789/01.01/`. It only guards Mission
+  Order's empty-category asserts so the same `Custom Missions` category works
+  even when empty. Deploy `fself/bin/missionorder.self` to
+  `ux0:rePatch/PCSE00789/bin/missionorder.self` and `fself/self_auth.bin` to
+  `ux0:rePatch/PCSE00789/self_auth.bin`. PCSE00789 reads Survival continuation
+  chains from `mission.kst` row fields (`+0x102` list, `+0x110` count,
+  `+0x112` flag) in EBOOT, so no EBOOT survival patch is needed.
 
 ## Build from this workspace
 
 ```bash
 make data INPUT_ROOT=/storage/emulated/0/Vita3K/ux0/app/PCSE00789
 make vita
+make patches
 ```
 
-Output is written to `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.02.vpk`, `data/*`, and this README.
+(`make` runs `vita` and `patches`.) Output is written to
+`/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
+`GE2RBMission-00.03.vpk`, `data/*`, `patches/PCSE00789/01.01/*`, and this
+README.
 
 ## Notes and limitations
 
 - `catalog.vcat` contains all 955 missions × 3 locales from `mission.kst`.
-- Clones use a free mission ID congruent to `donor % 10000`, so the game
-  resolves the donor module (`mission_id % 10000`) and the KST bitmap stays
-  within its original ID range. Clones reuse the donor's mission module.
+- Clones use isolated donor copies with identifiers `<ID>_<FIELD>_CustomNN`;
+  up to the 13 unused `god_game.res` module slots can be assigned in one
+  project, subject to each slot's name-buffer capacity (longest stock slot
+  names hold 34 characters).
 - Enemy icon IDs are displayed as slots; the dedicated enemy icon texture atlas
   was not located in the current PCSE00789 resource set.
+- Cross-module enemy replacement and Survival chain editing are not yet
+  exposed in the UI; custom clone rows preserve donor field resources and
+  continuation fields.
 - Physical Vita gameplay of compiled rePatch output is unverified; host
-  validation of the 3-locale KST/TR2 repack and chain is in
-  `tests/test_ge2rb_formats.py` plus the host repack test.
+  validation of the 3-locale KST/TR2/custom-module repack and chain is in
+  `tests/host_validate.py` plus `tests/host_rb_test.c`, and read-only format
+  tests are in `tests/test_ge2rb_formats.py`.

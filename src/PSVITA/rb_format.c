@@ -264,6 +264,26 @@ bool rb_res_find_endswith(const RbRes *res, uint32_t lang, int group, const char
 {
     return find_match(res, lang, group, suffix, 2, out);
 }
+bool rb_res_get_entry(const RbRes *res, uint32_t lang, int group, uint32_t slot, RbEntry *out)
+{
+    uint32_t ti = table_for_lang(res, lang);
+    if (ti >= res->stored_tables || group < 0 || group > 7) return false;
+    uint32_t base = res->table_off[ti];
+    if (base + 0x40 > res->data_start) return false;
+    uint32_t dir = rd32(res->data + base + (uint32_t)group * 8);
+    uint32_t count = rd32(res->data + base + (uint32_t)group * 8 + 4);
+    if (slot >= count) return false;
+    uint32_t toc = dir + slot * 32;
+    if (toc + 32 > res->data_start) return false;
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->toc_off = toc; out->group = (uint32_t)group; out->slot = slot; out->table_index = ti;
+        out->location = rd32(res->data + toc); out->units = rd32(res->data + toc + 4);
+        out->names_ptr = rd32(res->data + toc + 8); out->parts = rd32(res->data + toc + 12);
+        out->expanded = rd32(res->data + toc + 28);
+    }
+    return true;
+}
 bool rb_res_label(const RbRes *res, const RbEntry *entry, char *out, size_t cap)
 {
     return entry_label(res, entry->toc_off, out, cap);
@@ -291,24 +311,133 @@ bool rb_res_patch_all(uint8_t *data, const RbRes *res, int group, const char *la
     }
     return any;
 }
+bool rb_res_patch_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t slot,
+                           uint32_t location, uint32_t units, uint32_t expanded)
+{
+    bool any = false;
+    uint32_t tables = res->shared ? 1 : res->stored_tables;
+    for (uint32_t l = 0; l < tables; ++l) {
+        RbEntry e;
+        if (!rb_res_get_entry(res, l, group, slot, &e)) continue;
+        rb_res_patch(data, &e, location, units, expanded);
+        any = true;
+    }
+    return any;
+}
+bool rb_res_rename_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t slot,
+                            const char *new_name, char *error, size_t error_cap)
+{
+    if (!new_name || !rb_res_get_entry(res, 0, group, slot, NULL)) {
+        snprintf(error, error_cap, "Invalid resource slot %u:%u", (unsigned)group, (unsigned)slot);
+        return false;
+    }
+    size_t new_len = strlen(new_name);
+    uint32_t tables = res->shared ? 1 : res->stored_tables;
+    bool any = false;
+    for (uint32_t l = 0; l < tables; ++l) {
+        RbEntry e;
+        if (!rb_res_get_entry(res, l, group, slot, &e)) continue;
+        if (!e.parts || e.names_ptr + 4 > res->data_start) continue;
+        uint32_t ptr = rd32(res->data + e.names_ptr);
+        if (ptr >= res->data_start) continue;
+        size_t old_len = 0;
+        while (ptr + old_len < res->data_start && data[ptr + old_len]) ++old_len;
+        if (ptr + old_len >= res->data_start) continue;
+        if (new_len > old_len) {
+            snprintf(error, error_cap, "New resource name is longer than slot buffer (%s)",
+                     new_name);
+            return false;
+        }
+        memcpy(data + ptr, new_name, new_len);
+        memset(data + ptr + new_len, 0, old_len - new_len + 1);
+        any = true;
+    }
+    if (!any) snprintf(error, error_cap, "No resource name slot found to rename");
+    return any;
+}
+bool rb_res_rewrite_names(uint8_t *data, const RbRes *res, const char *old_text,
+                          const char *new_text, char *error, size_t error_cap)
+{
+    size_t old_len = strlen(old_text), new_len = strlen(new_text);
+    if (!old_len || new_len > old_len) {
+        snprintf(error, error_cap, "Replacement resource identifier is too long");
+        return false;
+    }
+    uint32_t tables = res->shared ? 1 : res->stored_tables;
+    bool changed = false;
+    for (uint32_t ti = 0; ti < tables; ++ti) {
+        uint32_t base = res->table_off[ti];
+        if (base + 0x40 > res->data_start) continue;
+        for (int g = 0; g < 8; ++g) {
+            uint32_t dir = rd32(res->data + base + (uint32_t)g * 8);
+            uint32_t count = rd32(res->data + base + (uint32_t)g * 8 + 4);
+            for (uint32_t slot = 0; slot < count; ++slot) {
+                uint32_t toc = dir + slot * 32;
+                if (toc + 32 > res->data_start) continue;
+                uint32_t names_ptr = rd32(res->data + toc + 8);
+                uint32_t parts = rd32(res->data + toc + 12);
+                for (uint32_t k = 0; k < parts && k < 16; ++k) {
+                    if (names_ptr + (k + 1) * 4 > res->data_start) break;
+                    uint32_t ptr = rd32(res->data + names_ptr + k * 4);
+                    if (ptr >= res->data_start) continue;
+                    size_t cap = 0;
+                    while (ptr + cap < res->data_start && data[ptr + cap]) ++cap;
+                    if (ptr + cap >= res->data_start) continue;
+                    /* Check current contents so a shared/rewritten string is not touched twice. */
+                    bool found = false;
+                    for (size_t i = 0; i + old_len <= cap; ++i)
+                        if (!memcmp(data + ptr + i, old_text, old_len)) { found = true; break; }
+                    if (!found) continue;
+                    char replaced[1024];
+                    size_t out = 0;
+                    for (size_t i = 0; i < cap;) {
+                        if (i + old_len <= cap && !memcmp(data + ptr + i, old_text, old_len)) {
+                            if (out + new_len >= sizeof(replaced)) {
+                                snprintf(error, error_cap, "Rewritten resource name is too long");
+                                return false;
+                            }
+                            memcpy(replaced + out, new_text, new_len); out += new_len; i += old_len;
+                        } else {
+                            if (out + 1 >= sizeof(replaced)) {
+                                snprintf(error, error_cap, "Rewritten resource name is too long");
+                                return false;
+                            }
+                            replaced[out++] = (char)data[ptr + i]; ++i;
+                        }
+                    }
+                    if (out > cap) {
+                        snprintf(error, error_cap, "Rewritten resource name exceeds buffer");
+                        return false;
+                    }
+                    memcpy(data + ptr, replaced, out);
+                    memset(data + ptr + out, 0, cap - out + 1);
+                    changed = true;
+                }
+            }
+        }
+        if (res->shared) break;
+    }
+    (void)changed;
+    return true;
+}
 uint8_t *rb_res_read_inline(const RbRes *res, const RbEntry *entry, size_t *out_size)
 {
     uint32_t tag = entry->location >> 28;
     if (tag != 12 && tag != 13 && tag != 11) return NULL;
     uint32_t rel = entry->location & 0x0FFFFFFFu;
-    uint32_t units = entry->units;
-    if (rel > res->size || units > res->size - rel) return NULL;
+    uint32_t stored = entry->group == 5 ? entry->units * 4u : entry->units;
+    if (rel > res->size || stored > res->size - rel) return NULL;
     const uint8_t *src = res->data + rel;
-    if (rb_blz4_is(src, units)) {
-        uint8_t *dec = rb_blz4_decode(src, units, entry->expanded);
+    if (rb_blz4_is(src, stored)) {
+        uint8_t *dec = rb_blz4_decode(src, stored, entry->expanded);
         if (!dec) return NULL;
         if (out_size) *out_size = entry->expanded;
         return dec;
     }
-    uint8_t *copy = malloc(units);
+    uint8_t *copy = malloc(stored ? stored : 1);
     if (!copy) return NULL;
-    memcpy(copy, src, units);
-    if (out_size) *out_size = units;
+    if (stored) memcpy(copy, src, stored);
+    if (out_size) *out_size = stored;
     return copy;
 }
 
@@ -423,6 +552,7 @@ static const uint16_t var_offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130
 static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
 
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
+                  const uint16_t *clone_module_refs,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
                   char *error, size_t error_cap)
 {
@@ -478,6 +608,7 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
         for (int i = 0; i < new_n && error; ++i) {
             uint16_t id = ids[i];
             const RbEdit *ed = find_edit(edits, edit_count, id);
+            int edit_index = ed ? (int)(ed - edits) : -1;
             const uint8_t *src_row = NULL;
             uint16_t source_id = id;
             if (ed && ed->is_clone && !rb_kst_row(src, id, &src_row, NULL)) {
@@ -493,9 +624,28 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
             uint8_t row[312];
             memcpy(row, src_row, 312);
             wr16(row, id);
+            if (ed && ed->is_clone) {
+                if (!clone_module_refs || clone_module_refs[edit_index] == 0xFFFFu) {
+                    snprintf(error, error_cap, "Missing custom module reference for clone %u", id);
+                    free(b.data); goto fail;
+                }
+                wr16(row + 0xe0, clone_module_refs[edit_index]);
+            }
             if (ed && ed->meta_dirty) {
                 wr16(row + 2, ed->time);
                 row[4] = ed->type; row[5] = ed->variant; row[6] = ed->rank; row[7] = ed->field;
+            }
+            if (ed && ed->is_clone) {
+                /* Custom missions live in mission type 2 ("Extras") under the
+                 * unused category slot 7 (label source_code_text 1096,
+                 * patched to "Custom Missions"). Clear stock prerequisite
+                 * slots so the clone is selectable independently. */
+                row[4] = 2;
+                row[5] = 4;
+                wr16(row + 0x08, 1);
+                wr16(row + 0x0a, 0);
+                memset(row + 0x0c, 0, 10);
+                wr16(row + 0xf0, 7);
             }
             for (int vi = 0; vi < 7; ++vi) {
                 uint32_t ptr;
@@ -672,6 +822,72 @@ bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
                 uint32_t len = 0;
                 const uint8_t *cell = r < orig->count ? rb_tr2_cell(orig, (int)c, r, &len) : NULL;
                 if (cell) { if (!buf_append(&col, cell, len)) { free(col.data); free(b.data); return false; } }
+            }
+        }
+        wr32(col.data + 128 + count * 4, (uint32_t)col.size);
+        if (!buf_pad16(&col)) { free(col.data); free(b.data); return false; }
+        uint8_t *d = b.data + 64 + c * 20;
+        wr32(d, c); wr32(d + 4, (uint32_t)b.size); wr32(d + 8, orig->col[c].flags);
+        wr32(d + 12, (uint32_t)col.size); wr32(d + 16, (uint32_t)col.size);
+        if (!buf_append(&b, col.data, col.size)) { free(col.data); free(b.data); return false; }
+        free(col.data);
+    }
+    *out = b.data; if (out_len) *out_len = b.size;
+    return true;
+}
+
+bool rb_tr2_rebuild_raw(const RbTr2 *orig, int replace_col, uint32_t row_count,
+                        const uint8_t *const replacement[], const uint32_t replacement_len[],
+                        uint8_t **out, size_t *out_len)
+{
+    if (!orig || !out) return false;
+    uint32_t fields = orig->fields, count = row_count;
+    Buf b = {0};
+    if (!buf_append(&b, orig->data, 64)) return false;
+    if (!buf_reserve(&b, fields * 20 + 4 + count * 4 + 16)) { free(b.data); return false; }
+    memset(b.data + b.size, 0, fields * 20);
+    b.size += fields * 20;
+    uint8_t count_le[4] = {(uint8_t)count, (uint8_t)(count >> 8),
+                           (uint8_t)(count >> 16), (uint8_t)(count >> 24)};
+    if (!buf_append(&b, count_le, 4)) { free(b.data); return false; }
+    uint32_t ids_off = 64 + fields * 20 + 4;
+    if (ids_off + count * 4 > orig->size) { free(b.data); return false; }
+    if (!buf_append(&b, orig->data + ids_off, count * 4)) { free(b.data); return false; }
+    if (!buf_pad16(&b)) { free(b.data); return false; }
+    for (uint32_t c = 0; c < fields; ++c) {
+        Buf col = {0};
+        if (orig->col[c].pos + 128 > orig->size) { free(col.data); free(b.data); return false; }
+        if (!buf_append(&col, orig->data + orig->col[c].pos, 128)) { free(col.data); free(b.data); return false; }
+        wr32(col.data + 124, count);
+        if (orig->col[c].width) {
+            uint16_t maximum = rd16(col.data + 118);
+            if (c == (uint32_t)replace_col && replacement) {
+                for (uint32_t r = 0; r < count; ++r) {
+                    uint32_t units = replacement_len[r] / orig->col[c].width;
+                    if (units > maximum && units <= 0xffff) maximum = (uint16_t)units;
+                }
+            } else {
+                for (uint32_t r = 0; r < count && r < orig->count; ++r) {
+                    uint32_t len = 0; rb_tr2_cell(orig, (int)c, r, &len);
+                    uint32_t units = len / orig->col[c].width;
+                    if (units > maximum && units <= 0xffff) maximum = (uint16_t)units;
+                }
+            }
+            wr16(col.data + 118, maximum);
+        }
+        size_t first = 136 + 4 * count;
+        if (!buf_reserve(&col, first)) { free(col.data); free(b.data); return false; }
+        while (col.size < first) col.data[col.size++] = 0;
+        for (uint32_t r = 0; r < count; ++r) {
+            wr32(col.data + 128 + r * 4, (uint32_t)col.size);
+            if (c == (uint32_t)replace_col && replacement) {
+                if (replacement_len[r] && !buf_append(&col, replacement[r], replacement_len[r])) {
+                    free(col.data); free(b.data); return false;
+                }
+            } else {
+                uint32_t len = 0;
+                const uint8_t *cell = r < orig->count ? rb_tr2_cell(orig, (int)c, r, &len) : NULL;
+                if (cell && !buf_append(&col, cell, len)) { free(col.data); free(b.data); return false; }
             }
         }
         wr32(col.data + 128 + count * 4, (uint32_t)col.size);

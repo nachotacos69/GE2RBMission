@@ -87,10 +87,17 @@ bool rb_res_parse(uint8_t *data, size_t size, RbRes *out);
 bool rb_res_find(const RbRes *res, uint32_t lang, int group, const char *label, RbEntry *out);
 bool rb_res_find_prefix(const RbRes *res, uint32_t lang, int group, const char *prefix, RbEntry *out);
 bool rb_res_find_endswith(const RbRes *res, uint32_t lang, int group, const char *suffix, RbEntry *out);
+bool rb_res_get_entry(const RbRes *res, uint32_t lang, int group, uint32_t slot, RbEntry *out);
 bool rb_res_label(const RbRes *res, const RbEntry *entry, char *out, size_t cap);
 bool rb_res_patch(uint8_t *data, const RbEntry *entry, uint32_t location, uint32_t units, uint32_t expanded);
 bool rb_res_patch_all(uint8_t *data, const RbRes *res, int group, const char *label,
                       uint32_t location, uint32_t units, uint32_t expanded);
+bool rb_res_patch_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t slot,
+                           uint32_t location, uint32_t units, uint32_t expanded);
+bool rb_res_rename_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t slot,
+                            const char *new_name, char *error, size_t error_cap);
+bool rb_res_rewrite_names(uint8_t *data, const RbRes *res, const char *old_text,
+                          const char *new_text, char *error, size_t error_cap);
 uint8_t *rb_res_read_inline(const RbRes *res, const RbEntry *entry, size_t *out_size);
 
 /* KST */
@@ -105,6 +112,7 @@ bool rb_kst_row(const RbKst *kst, uint16_t id, const uint8_t **row, uint32_t *ra
 const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
                         char *scratch, size_t scratch_size);
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
+                  const uint16_t *clone_module_refs,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
                   char *error, size_t error_cap);
 void rb_kst_free_outputs(uint8_t *out[RB_LOCALES]);
@@ -130,6 +138,9 @@ const uint8_t *rb_tr2_cell(const RbTr2 *tr2, int col, uint32_t row, uint32_t *le
 const char *rb_tr2_text(const RbTr2 *tr2, int col, uint32_t row, char *buf, size_t cap);
 bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
                     const char *const replacement[], uint8_t **out, size_t *out_len);
+bool rb_tr2_rebuild_raw(const RbTr2 *orig, int replace_col, uint32_t row_count,
+                        const uint8_t *const replacement[], const uint32_t replacement_len[],
+                        uint8_t **out, size_t *out_len);
 int rb_table_index(const char *name);
 bool rb_override_set(RbEdit *edit, int table, uint32_t row, int column,
                      unsigned offset, const void *value, unsigned size);

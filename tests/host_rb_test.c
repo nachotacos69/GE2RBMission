@@ -28,22 +28,33 @@ int main(void)
     snprintf(e->str[2][1], rb_string_caps[1], "Briefing modifiee en francais.");
     RbEnemies en;
     if (!rb_game_enemies_load(&g, 562, &en, err, sizeof(err))) { printf("enemy load fail: %s\n", err); return 1; }
-    e->enemy_dirty = 1; e->enemy_count = (uint8_t)en.rows;
-    for (unsigned r = 0; r < en.rows; ++r)
+    e->enemy_dirty = 1;
+    e->enemy_count = (uint8_t)(en.rows < RB_MAX_ENEMIES ? en.rows : RB_MAX_ENEMIES);
+    for (unsigned r = 0; r < e->enemy_count; ++r)
         for (int l = 0; l < RB_LOCALES; ++l) snprintf(e->enemy[r][l], 64, "%s", en.display[r][l]);
     if (en.rows) snprintf(e->enemy[0][0], 64, "Renamed Boxfish");
-    /* Override enemy 1 HP to 123456 and quest row 1 class/count/volume. */
-    uint8_t hpv[4] = {0x40,0xe2,0x01,0x00};
+    /* Override donor enemy 1 HP and quest row 1 class/count/volume. */
+    uint8_t hpv[4] = {0x40,0xe2,0x01,0x00}; /* 123456 */
     rb_override_set(e, RB_TAB_EN_BASE, en.ids[0], 4, 0, hpv, 4);
     uint8_t cls = 2, num = 3;
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 12, 0, &cls, 1);
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 13, 0, &num, 1);
     rb_override_set(e, RB_TAB_QUEST_FLOW, 1, 14, 0, "FIX_Enemy_Entry_0008", 21);
-    rb_game_enemies_free(&en);
+
     RbEdit *c = &edits[1];
-    c->id = 10562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
+    c->id = 30562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
     copy_mission_strings(k, 562, c);
     snprintf(c->str[0][0], rb_string_caps[0], "Cloned Whetstone");
+    snprintf(c->str[1][0], rb_string_caps[0], "Clone de Whetstone");
+    c->enemy_dirty = 1; c->enemy_count = e->enemy_count;
+    for (unsigned r = 0; r < c->enemy_count; ++r)
+        for (int l = 0; l < RB_LOCALES; ++l) snprintf(c->enemy[r][l], 64, "%s", en.display[r][l]);
+    if (en.rows) snprintf(c->enemy[0][0], 64, "Clone Boxfish");
+    uint8_t chp[4] = {0x5e,0x64,0x03,0x00}; /* 222302 */
+    rb_override_set(c, RB_TAB_EN_BASE, en.ids[0], 4, 0, chp, 4);
+    uint8_t cnum = 1;
+    rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 13, 0, &cnum, 1);
+    rb_game_enemies_free(&en);
     char msg[256] = "";
     bool ok = rb_game_build(&g, edits, 2, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);

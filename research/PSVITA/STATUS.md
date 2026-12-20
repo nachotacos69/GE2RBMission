@@ -143,3 +143,27 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   with `data/{catalog.vcat,maps.vmap,resources.vdb,enemies.vdb,controls.vbtn}`.
 - Still open: cross-module enemy replacement/model archive import, quest row
   add/delete with prerequisite remapping, physical Vita gameplay retest.
+
+
+## 2026-12-20 editor build 00.03 — custom clone modules + mission order
+
+- Mission module lookup fixed to real game path: KST row `+0xe0` ->
+  `MissionModuleID_tbl` -> `god_game.res` group-0 slot (also in Python
+  `GameTree.mission_module`).
+- Clones now get isolated donor-copied module archives named
+  `<ID>_<FIELD>_Custom<NN>` (generation order), rewrite embedded TR2 labels
+  (`data-GameData-mission-...`), reuse the 13 unused stock module slots,
+  append new `MissionModuleID_tbl` words, and point clone KST row `+0xe0` at
+  the new table index. Donor edits no longer leak into clones; field assets
+  (`.fpth`, `.nas`, `.stbl`, `gmvl`, etc.) stay preserved.
+- Clone IDs moved to free `30000..31298` range (Mission Order ignores
+  10000..19999); old drafts migrate on load. Clone rows use type 2/category 7
+  and the compiler rewrites `source_code_text.tr2` row 1096 to UTF-16LE
+  `Custom Missions` in all 3 locales.
+- `tools/build_ge2rb_patches.py` produces guarded FSELF `missionorder.self`
+  (3 empty-category branch guards) + `self_auth.bin` with FAGDec authority
+  `0x210000101cca0315` under `GEB_TOOLS/GE2RBMission/patches/PCSE00789/01.01/`.
+- EBOOT survival audit: chains are stored in KST row `+0x102/+0x110/+0x112`,
+  so no EBOOT patch is required; demonstrated stock chains 20857, 20900 etc.
+- Host validator `tests/host_validate.py` passes with `tests/host_rb_test.c`;
+  `tests/test_ge2rb_formats.py` passes. Output build version bumped to 00.03.

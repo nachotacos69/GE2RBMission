@@ -155,3 +155,38 @@ binding rows to module archives.
 `python3 -B tests/test_ge2rb_formats.py` passes: 3-language RES tables, active
 patch chain, blz4 exact roundtrip/MD5, 955-row 312-byte KST localization, and
 49-row localized `mission_bgm.tr2`, plus a mission-562 module resource check.
+
+## Confirmed mission module binding and custom clone identifiers (build 00.03)
+
+- Mission module resolution is `mission.kst` row `+0xe0` (u16 module index)
+  -> `god_game.res` group-5 `MissionModuleID_tbl` word -> group-0 module
+  slot. Verified for all 955 stock rows against `mission_id % 10000` module
+  prefixes. `tools/ge2rb_game.py:mission_module` now uses this path.
+- Module archive names and localized TR2 labels follow
+  `[ID]_[FIELD]_[RankType][index]` (e.g. `562_Park_NormalRank01` owning
+  `data-GameData-mission-562_Park_NormalRank01-db-enemy-Tr2-en_base.tr2`).
+  Clones now receive isolated copies named `<ID>_<FIELD>_Custom<NN>` in
+  generation order, rewrites of all embedded TR2 labels, a reused unused
+  group-0 module slot (13 stock `TrialMission` slots exist), and an appended
+  `MissionModuleID_tbl` entry pointed to by clone row `+0xe0`. Field assets
+  inside the donor envelope (`NPC.fpth`, `npc_ai_seq.nas`, `col.ml`,
+  `geometry_volume.gmvl`, `.stbl` etc.) are preserved byte-for-byte.
+- Mission Order ignores IDs 10000..19999; clones now use free IDs
+  30000..31298 and old `10xxx` drafts migrate on load. Clone rows use type 2
+  (Extras), category 7 (bucket 6, `source_code_text.tr2` row 1096 patched
+  from `Category 6` to UTF-16LE `Custom Missions` in all 3 locales), variant
+  4, prerequisite slots `+0x0c..+0x15` zeroed, `+0x08=1`, `+0x0a=0`.
+- `missionorder.self` has three guarded Thumb-2 branch patches in
+  `update_mission_array_task` (VAs `0x8101e4cc`, `0x8101e54c`, `0x8101e632`)
+  so empty category buckets do not assert. `tools/build_ge2rb_patches.py`
+  wraps the patched ELF with the FAGDec `self_auth.bin` authority
+  `0x210000101cca0315` as FSELF and stages `missionorder.self` +
+  `self_auth.bin` under
+  `/storage/emulated/0/GEB_TOOLS/GE2RBMission/patches/PCSE00789/01.01/`.
+- EBOOT Survival code (`FUN_8104478e`, `FUN_81044ffe`, `main_DDD7EB39`) reads
+  continuation chains from KST row `+0x102` (up to 16 u16 IDs), `+0x110`
+  count and `+0x112` flag. No EBOOT patch is required for PCSE00789 custom
+  rows; all chain data is in mission.kst.
+- Host validation: `tests/host_rb_test.c` + `tests/host_validate.py` verify
+  independent donor/clone modules, clone-only HP/display/quest overrides,
+  Custom Missions labels in 3 locales, and preserved field assets.

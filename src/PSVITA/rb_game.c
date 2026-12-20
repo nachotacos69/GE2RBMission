@@ -83,6 +83,68 @@ static bool load_child_entry(RbGame *g, const RbRes *parent, const char *label, 
     *out_buf = buf;
     return true;
 }
+static uint16_t rd16g(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
+static uint32_t rd32g(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static void wr32g(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint8_t *read_module_table(RbGame *g, size_t *out_size, char *error, size_t error_cap)
+{
+    RbEntry e;
+    if (!rb_res_find(&g->game_res, 0, 5, "MissionModuleID_tbl", &e)) {
+        snprintf(error, error_cap, "MissionModuleID_tbl missing from god_game.res");
+        return NULL;
+    }
+    size_t sz = 0;
+    uint8_t *data = rb_res_read_inline(&g->game_res, &e, &sz);
+    if (!data || !sz || sz % 4) {
+        free(data);
+        snprintf(error, error_cap, "Cannot read MissionModuleID_tbl");
+        return NULL;
+    }
+    if (out_size) *out_size = sz;
+    return data;
+}
+static bool mission_module_slot(const RbGame *g, const RbKst *doc, uint16_t mission_id,
+                                uint32_t *slot_out, char *error, size_t error_cap)
+{
+    const uint8_t *row = NULL;
+    if (!rb_kst_row(doc, mission_id, &row, NULL)) {
+        snprintf(error, error_cap, "Mission %u missing from mission.kst", mission_id);
+        return false;
+    }
+    uint32_t index = rd16g(row + 0xe0);
+    size_t table_size = 0;
+    uint8_t *table = read_module_table((RbGame *)g, &table_size, error, error_cap);
+    if (!table) return false;
+    if ((size_t)index * 4 + 4 > table_size) {
+        free(table);
+        snprintf(error, error_cap, "Mission %u module index %u out of range", mission_id, index);
+        return false;
+    }
+    *slot_out = rd32g(table + (size_t)index * 4);
+    free(table);
+    return true;
+}
+static bool load_module_for_slot(RbGame *g, uint32_t slot, uint8_t **out_buf, size_t *out_size,
+                                 char *error, size_t error_cap)
+{
+    RbEntry me;
+    if (!rb_res_get_entry(&g->game_res, 0, 0, slot, &me)) {
+        snprintf(error, error_cap, "Module slot %u missing from god_game.res", slot);
+        return false;
+    }
+    *out_buf = read_entry_bytes(g, &me, out_size);
+    if (!*out_buf) {
+        snprintf(error, error_cap, "Cannot read module slot %u archive", slot);
+        return false;
+    }
+    return true;
+}
 bool rb_game_open(RbGame *g, char *error, size_t error_cap)
 {
     memset(g, 0, sizeof(*g));
@@ -158,16 +220,26 @@ bool rb_game_enemies_load(RbGame *g, uint16_t mission_id, RbEnemies *out,
                           char *error, size_t error_cap)
 {
     memset(out, 0, sizeof(*out));
-    char prefix[32];
-    snprintf(prefix, sizeof(prefix), "%u_", (unsigned)(mission_id % 10000));
-    RbEntry me;
-    if (!rb_res_find_prefix(&g->game_res, 0, 0, prefix, &me)) {
-        snprintf(error, error_cap, "No mission module archive for %u", mission_id);
+    size_t ksize = 0; RbKst doc;
+    RbEntry ke;
+    if (!rb_res_find(&g->db_res, 0, 2, "mission.kst", &ke)) {
+        snprintf(error, error_cap, "mission.kst missing in locale 0");
         return false;
     }
-    out->module_buf = read_entry_bytes(g, &me, &out->module_size);
-    if (!out->module_buf || !rb_res_parse(out->module_buf, out->module_size, &out->res)) {
-        snprintf(error, error_cap, "Cannot load module archive for %u", mission_id);
+    uint8_t *kdata = rb_res_read_inline(&g->db_res, &ke, &ksize);
+    if (!kdata || !rb_kst_parse(kdata, ksize, &doc)) {
+        free(kdata); snprintf(error, error_cap, "Cannot parse mission.kst locale 0");
+        return false;
+    }
+    uint32_t slot = 0;
+    bool slot_ok = mission_module_slot(g, &doc, mission_id, &slot, error, error_cap);
+    free(kdata);
+    if (!slot_ok) return false;
+    if (!load_module_for_slot(g, slot, &out->module_buf, &out->module_size, error, error_cap)) {
+        return false;
+    }
+    if (!rb_res_parse(out->module_buf, out->module_size, &out->res)) {
+        snprintf(error, error_cap, "Cannot parse module archive for %u", mission_id);
         rb_game_enemies_free(out); return false;
     }
     int display_col[RB_LOCALES] = {-1, -1, -1};
@@ -236,20 +308,15 @@ void rb_game_encounter_free(RbEncounter *enc)
     for (int k = 0; k < RB_TABLE_COUNT; ++k) free(enc->tab[k].data);
     memset(enc, 0, sizeof(*enc));
 }
-bool rb_game_encounter_load(RbGame *g, uint16_t mission_id, RbEncounter *out,
-                            char *error, size_t error_cap)
+static bool encounter_load_slot(RbGame *g, uint32_t slot, uint16_t mission_id, RbEncounter *out,
+                                char *error, size_t error_cap)
 {
     memset(out, 0, sizeof(*out));
     out->mission_id = mission_id;
-    char prefix[32];
-    snprintf(prefix, sizeof(prefix), "%u_", (unsigned)(mission_id % 10000));
-    RbEntry me;
-    if (!rb_res_find_prefix(&g->game_res, 0, 0, prefix, &me)) {
-        snprintf(error, error_cap, "No module archive for mission %u", mission_id);
+    if (!load_module_for_slot(g, slot, &out->module_buf, &out->module_size, error, error_cap)) {
         return false;
     }
-    out->module_buf = read_entry_bytes(g, &me, &out->module_size);
-    if (!out->module_buf || !rb_res_parse(out->module_buf, out->module_size, &out->res)) {
+    if (!rb_res_parse(out->module_buf, out->module_size, &out->res)) {
         snprintf(error, error_cap, "Cannot parse mission module for %u", mission_id);
         rb_game_encounter_free(out); return false;
     }
@@ -295,6 +362,148 @@ bool rb_game_encounter_load(RbGame *g, uint16_t mission_id, RbEncounter *out,
                 }
             }
             free(vdata);
+        }
+    }
+    return true;
+}
+bool rb_game_encounter_load(RbGame *g, uint16_t mission_id, RbEncounter *out,
+                            char *error, size_t error_cap)
+{
+    memset(out, 0, sizeof(*out));
+    size_t ksize = 0; RbKst doc;
+    RbEntry ke;
+    if (!rb_res_find(&g->db_res, 0, 2, "mission.kst", &ke)) {
+        snprintf(error, error_cap, "mission.kst missing in locale 0");
+        return false;
+    }
+    uint8_t *kdata = rb_res_read_inline(&g->db_res, &ke, &ksize);
+    if (!kdata || !rb_kst_parse(kdata, ksize, &doc)) {
+        free(kdata); snprintf(error, error_cap, "Cannot parse mission.kst locale 0");
+        return false;
+    }
+    uint32_t slot = 0;
+    bool ok = mission_module_slot(g, &doc, mission_id, &slot, error, error_cap);
+    free(kdata);
+    if (!ok) return false;
+    return encounter_load_slot(g, slot, mission_id, out, error, error_cap);
+}
+static bool module_apply_edits(RbEncounter *enc, Buf *mod, const RbEdit *edits,
+                               const unsigned *members, unsigned member_count,
+                               char *error, size_t error_cap, bool *changed)
+{
+    *changed = false;
+    for (int k = 0; k < RB_TABLE_COUNT; ++k) {
+        if (!enc->tab[k].present) continue;
+        bool has_override = false, has_display = false;
+        for (unsigned mi = 0; mi < member_count; ++mi) {
+            const RbEdit *ed = &edits[members[mi]];
+            for (unsigned o = 0; o < ed->override_count; ++o)
+                if (ed->overrides[o].table == k) has_override = true;
+            if (k == RB_TAB_EN_BASE && ed->enemy_count) has_display = true;
+        }
+        if (!has_override && !has_display) continue;
+        char suffix[64];
+        snprintf(suffix, sizeof(suffix), "%s.tr2", rb_table_names[k]);
+        RbEntry e0;
+        if (!rb_res_find_endswith(&enc->res, 0, 2, suffix, &e0)) continue;
+        bool localized = false;
+        for (int l = 1; l < RB_LOCALES; ++l) {
+            RbEntry el;
+            if (rb_res_find_endswith(&enc->res, (uint32_t)l, 2, suffix, &el) &&
+                el.location != e0.location) localized = true;
+        }
+        if (localized) {
+            for (int l = 0; l < RB_LOCALES; ++l) {
+                RbEntry ee;
+                if (!rb_res_find_endswith(&enc->res, (uint32_t)l, 2, suffix, &ee)) {
+                    snprintf(error, error_cap, "Localized %s missing in locale %d", rb_table_names[k], l);
+                    return false;
+                }
+                size_t tsz = 0;
+                uint8_t *td = rb_res_read_inline(&enc->res, &ee, &tsz);
+                if (!td) { snprintf(error, error_cap, "Cannot read %s", rb_table_names[k]); return false; }
+                bool ok = true;
+                if (has_override) {
+                    for (unsigned mi = 0; mi < member_count && ok; ++mi) {
+                        const RbEdit *ed = &edits[members[mi]];
+                        if (!ed->override_count) continue;
+                        if (!rb_tr2_apply_overrides(&td, &tsz, k, ed->overrides,
+                                                    ed->override_count, error, error_cap)) ok = false;
+                    }
+                }
+                if (ok && k == RB_TAB_EN_BASE && has_display) {
+                    RbTr2 t;
+                    if (!rb_tr2_parse(td, tsz, &t)) { ok = false; snprintf(error, error_cap, "en_base parse failed"); }
+                    else {
+                        int disp_col = rb_tr2_column(&t, "en_base_display_name");
+                        if (disp_col < 0 || t.count > RB_MAX_ENEMIES) {
+                            ok = false; snprintf(error, error_cap, "en_base display column invalid");
+                        } else {
+                            char names[RB_MAX_ENEMIES][64];
+                            const char *rep[RB_MAX_ENEMIES];
+                            for (uint32_t r = 0; r < t.count; ++r) {
+                                rb_tr2_text(&t, disp_col, r, names[r], 64);
+                                for (unsigned mi = 0; mi < member_count; ++mi) {
+                                    const RbEdit *ed = &edits[members[mi]];
+                                    if (ed->enemy_count && r < ed->enemy_count)
+                                        snprintf(names[r], sizeof(names[r]), "%s", ed->enemy[r][l]);
+                                }
+                                rep[r] = names[r];
+                            }
+                            uint8_t *next = NULL; size_t next_len = 0;
+                            if (!rb_tr2_rebuild(&t, disp_col, t.count, rep, &next, &next_len)) {
+                                ok = false; snprintf(error, error_cap, "Cannot rebuild en_base locale %d", l);
+                            } else {
+                                free(td); td = next; tsz = next_len;
+                            }
+                        }
+                    }
+                }
+                if (!ok) { free(td); return false; }
+                size_t blob_len = 0;
+                uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
+                free(td);
+                if (!blob) { snprintf(error, error_cap, "Cannot compress %s", rb_table_names[k]); return false; }
+                if (!buf_pad(mod, 16)) { free(blob); snprintf(error, error_cap, "Out of memory"); return false; }
+                uint32_t new_at = (uint32_t)mod->size;
+                if (!buf_append(mod, blob, blob_len)) {
+                    free(blob); snprintf(error, error_cap, "Out of memory"); return false;
+                }
+                free(blob);
+                rb_res_patch(mod->data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
+                *changed = true;
+            }
+        } else {
+            size_t tsz = enc->tab[k].size;
+            uint8_t *td = malloc(tsz ? tsz : 1);
+            if (!td) { snprintf(error, error_cap, "Out of memory"); return false; }
+            if (tsz) memcpy(td, enc->tab[k].data, tsz);
+            bool ok = true;
+            if (has_override) {
+                for (unsigned mi = 0; mi < member_count && ok; ++mi) {
+                    const RbEdit *ed = &edits[members[mi]];
+                    if (!ed->override_count) continue;
+                    if (!rb_tr2_apply_overrides(&td, &tsz, k, ed->overrides,
+                                                ed->override_count, error, error_cap)) ok = false;
+                }
+            }
+            if (!ok) { free(td); return false; }
+            size_t blob_len = 0;
+            uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
+            free(td);
+            if (!blob) { snprintf(error, error_cap, "Cannot compress %s", rb_table_names[k]); return false; }
+            if (!buf_pad(mod, 16)) { free(blob); snprintf(error, error_cap, "Out of memory"); return false; }
+            uint32_t new_at = (uint32_t)mod->size;
+            if (!buf_append(mod, blob, blob_len)) {
+                free(blob); snprintf(error, error_cap, "Out of memory"); return false;
+            }
+            free(blob);
+            for (int l = 0; l < RB_LOCALES; ++l) {
+                RbEntry ee;
+                if (rb_res_find_endswith(&enc->res, (uint32_t)l, 2, suffix, &ee))
+                    rb_res_patch(mod->data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
+            }
+            *changed = true;
         }
     }
     return true;
@@ -393,6 +602,55 @@ rollback:
     return false;
 }
 
+typedef struct {
+    unsigned edit_index;
+    uint32_t donor_slot;
+    uint32_t slot;
+    uint16_t table_index;
+    char old_ident[160];
+    char new_ident[160];
+} ClonePlan;
+
+typedef struct {
+    uint32_t slot;
+    unsigned members[RB_MAX_EDITS];
+    unsigned member_count;
+} StockPlan;
+
+typedef struct {
+    uint32_t slot;
+    uint32_t cap;
+} UnusedSlot;
+
+static bool ensure_game_buf(Buf *game, RbGame *g)
+{
+    if (game->data) return true;
+    return buf_append(game, g->game_buf, g->game_size);
+}
+
+static bool label_identifier(const char *label, char *out, size_t cap)
+{
+    size_t n = strlen(label);
+    if (n > 4 && !strcmp(label + n - 4, ".res")) n -= 4;
+    if (!n || n >= cap) return false;
+    memcpy(out, label, n);
+    out[n] = 0;
+    return true;
+}
+
+static bool module_identifier_exists(const RbGame *g, const char *ident)
+{
+    for (uint32_t slot = 0;; ++slot) {
+        RbEntry e;
+        if (!rb_res_get_entry(&g->game_res, 0, 0, slot, &e)) break;
+        char label[160], id[160];
+        if (!rb_res_label(&g->game_res, &e, label, sizeof(label))) continue;
+        if (!label_identifier(label, id, sizeof(id))) continue;
+        if (!strcmp(id, ident)) return true;
+    }
+    return false;
+}
+
 bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
                    char *message, size_t message_cap)
 {
@@ -407,15 +665,177 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
     }
     bool ok = false;
     FILE *patch_out = NULL, *sys_out = NULL;
-    uint8_t *base_copy = NULL, *menu_copy = NULL, *game_copy = NULL, *sys_copy = NULL;
-    uint8_t *new_module = NULL;
+    uint8_t *base_copy = NULL, *menu_copy = NULL, *sys_copy = NULL;
     uint8_t *new_db = NULL;
     uint64_t append_pos = 0;
     bool base_changed = false, game_changed = false, menu_changed = false;
+    uint8_t *orig_kst_data[RB_LOCALES] = {0};
+    size_t orig_kst_sizes[RB_LOCALES] = {0};
+    RbKst docs[RB_LOCALES];
+    bool docs_loaded = false;
+    uint8_t *module_table = NULL;
+    size_t module_table_size = 0;
+    uint32_t *module_words = NULL;
+    uint32_t orig_module_count = 0;
+    ClonePlan *clones = NULL;
+    unsigned clone_count = 0;
+    StockPlan *stocks = NULL;
+    unsigned stock_count = 0;
+    UnusedSlot *unused = NULL;
+    unsigned unused_count = 0;
+    uint16_t clone_refs[RB_MAX_EDITS];
+    Buf game = {0};
+    char err[200] = "";
+
+    memset(clone_refs, 0xFF, sizeof(clone_refs));
+    clones = calloc(RB_MAX_EDITS, sizeof(*clones));
+    stocks = calloc(RB_MAX_EDITS, sizeof(*stocks));
+    unused = calloc(2048, sizeof(*unused));
+    if (!clones || !stocks || !unused) {
+        snprintf(message, message_cap, "Out of memory");
+        goto done;
+    }
+    if (!rb_game_kst(g, orig_kst_data, orig_kst_sizes, docs, err, sizeof(err))) {
+        snprintf(message, message_cap, "%s", err); goto done;
+    }
+    docs_loaded = true;
+
+    module_table = read_module_table(g, &module_table_size, err, sizeof(err));
+    if (!module_table) { snprintf(message, message_cap, "%s", err); goto done; }
+    orig_module_count = (uint32_t)(module_table_size / 4);
+    module_words = malloc(module_table_size);
+    if (!module_words) { snprintf(message, message_cap, "Out of memory"); goto done; }
+    for (uint32_t i = 0; i < orig_module_count; ++i)
+        module_words[i] = rd32g(module_table + (size_t)i * 4);
+
+    /* Discover unused numeric module slots and their group-0 name capacities. */
+    for (uint32_t slot = 0;; ++slot) {
+        RbEntry e;
+        if (!rb_res_get_entry(&g->game_res, 0, 0, slot, &e)) break;
+        char label[160];
+        if (!rb_res_label(&g->game_res, &e, label, sizeof(label))) continue;
+        if (label[0] < '0' || label[0] > '9') continue;
+        bool used = false;
+        for (uint32_t i = 0; i < orig_module_count; ++i)
+            if (module_words[i] == slot) { used = true; break; }
+        if (used) continue;
+        uint32_t cap = 0xFFFFFFFFu;
+        for (uint32_t l = 0; l < RB_LOCALES; ++l) {
+            RbEntry el;
+            if (!rb_res_get_entry(&g->game_res, l, 0, slot, &el)) continue;
+            if (!el.parts || el.names_ptr + 4 > g->game_res.data_start) continue;
+            uint32_t ptr = rd32g(g->game_res.data + el.names_ptr);
+            if (ptr >= g->game_res.data_start) continue;
+            size_t len = 0;
+            while (ptr + len < g->game_res.data_start && g->game_res.data[ptr + len]) ++len;
+            if (len < cap) cap = (uint32_t)len;
+        }
+        if (cap == 0xFFFFFFFFu) continue;
+        if (unused_count < 2048) {
+            unused[unused_count].slot = slot;
+            unused[unused_count].cap = cap;
+            ++unused_count;
+        }
+    }
+
+    /* Plan custom modules: [ID]_[FIELD]_CustomNN, generated in edit order. */
+    for (unsigned ei = 0; ei < edit_count; ++ei) {
+        if (!edits[ei].is_clone) continue;
+        uint16_t donor_id = edits[ei].donor ? edits[ei].donor : edits[ei].id;
+        const uint8_t *row = NULL;
+        if (!rb_kst_row(&docs[0], donor_id, &row, NULL)) {
+            snprintf(message, message_cap, "Clone donor mission %u missing from mission.kst", donor_id);
+            goto done;
+        }
+        uint32_t midx = rd16g(row + 0xe0);
+        if (midx >= orig_module_count) {
+            snprintf(message, message_cap, "Clone donor %u has invalid module index", donor_id);
+            goto done;
+        }
+        uint32_t donor_slot = module_words[midx];
+        RbEntry de;
+        char dlabel[160];
+        if (!rb_res_get_entry(&g->game_res, 0, 0, donor_slot, &de) ||
+            !rb_res_label(&g->game_res, &de, dlabel, sizeof(dlabel)) ||
+            !label_identifier(dlabel, clones[clone_count].old_ident, sizeof(clones[clone_count].old_ident))) {
+            snprintf(message, message_cap, "Cannot resolve donor module archive for mission %u", donor_id);
+            goto done;
+        }
+        char *last = strrchr(clones[clone_count].old_ident, '_');
+        if (!last) {
+            snprintf(message, message_cap, "Donor module name has no field separator: %s", dlabel);
+            goto done;
+        }
+        size_t base_len = (size_t)(last - clones[clone_count].old_ident);
+        unsigned custom_index = 1;
+        for (;; ++custom_index) {
+            char candidate[160];
+            snprintf(candidate, sizeof(candidate), "%.*s_Custom%02u",
+                     (int)base_len, clones[clone_count].old_ident, custom_index);
+            if (strlen(candidate) >= sizeof(clones[clone_count].new_ident)) {
+                snprintf(message, message_cap, "Custom module identifier is too long");
+                goto done;
+            }
+            bool exists = module_identifier_exists(g, candidate);
+            for (unsigned k = 0; k < clone_count && !exists; ++k)
+                if (!strcmp(clones[k].new_ident, candidate)) exists = true;
+            if (!exists) {
+                snprintf(clones[clone_count].new_ident, sizeof(clones[clone_count].new_ident),
+                         "%s", candidate);
+                break;
+            }
+        }
+        size_t need = strlen(clones[clone_count].new_ident);
+        int best = -1;
+        for (unsigned u = 0; u < unused_count; ++u) {
+            if (unused[u].cap < need) continue;
+            if (best < 0 || unused[u].cap < unused[best].cap) best = (int)u;
+        }
+        if (best < 0) {
+            snprintf(message, message_cap, "No unused god_game module slot fits %s",
+                     clones[clone_count].new_ident);
+            goto done;
+        }
+        clones[clone_count].edit_index = ei;
+        clones[clone_count].donor_slot = donor_slot;
+        clones[clone_count].slot = unused[best].slot;
+        clones[clone_count].table_index = (uint16_t)(orig_module_count + clone_count);
+        clone_refs[ei] = clones[clone_count].table_index;
+        unused[best] = unused[--unused_count];
+        ++clone_count;
+    }
+
+    /* Plan stock module edits grouped by their original god_game module slot. */
+    for (unsigned ei = 0; ei < edit_count; ++ei) {
+        if (edits[ei].is_clone || !edits[ei].enemy_dirty) continue;
+        if (!edits[ei].override_count && !edits[ei].enemy_count) continue;
+        const uint8_t *row = NULL;
+        if (!rb_kst_row(&docs[0], edits[ei].id, &row, NULL)) {
+            snprintf(message, message_cap, "Mission %u missing from mission.kst", edits[ei].id);
+            goto done;
+        }
+        uint32_t midx = rd16g(row + 0xe0);
+        if (midx >= orig_module_count) {
+            snprintf(message, message_cap, "Mission %u has invalid module index", edits[ei].id);
+            goto done;
+        }
+        uint32_t slot = module_words[midx];
+        int found = -1;
+        for (unsigned s = 0; s < stock_count; ++s)
+            if (stocks[s].slot == slot) { found = (int)s; break; }
+        if (found < 0) {
+            found = (int)stock_count++;
+            stocks[found].slot = slot;
+            stocks[found].member_count = 0;
+        }
+        if (stocks[found].member_count < RB_MAX_EDITS)
+            stocks[found].members[stocks[found].member_count++] = ei;
+    }
+
     if (!strncmp(PATCH_OUTPUT_DIR, "ux0:", 4)) mkdir_ok("ux0:rePatch");
     if (!mkdir_ok(PATCH_OUTPUT_DIR)) {
         snprintf(message, message_cap, "Cannot create " PATCH_OUTPUT_DIR);
-        return false;
+        goto done;
     }
     remove(PATCH_NEXT); remove(SYSTEM_NEXT);
     patch_out = fopen(PATCH_NEXT, "w+b");
@@ -427,18 +847,11 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
 
     /* 1. Rebuild the three mission.kst locales and the default_db.res envelope. */
     if (kst_changed) {
-        uint8_t *orig_data[RB_LOCALES] = {0};
-        size_t orig_sizes[RB_LOCALES] = {0};
-        RbKst docs[RB_LOCALES];
         uint8_t *new_kst[RB_LOCALES] = {0};
         size_t new_sizes[RB_LOCALES] = {0};
-        char err[160] = "";
-        if (!rb_game_kst(g, orig_data, orig_sizes, docs, err, sizeof(err))) {
-            snprintf(message, message_cap, "%s", err); goto done;
+        if (!rb_kst_build(docs, edits, edit_count, clone_refs, new_kst, new_sizes, err, sizeof(err))) {
+            snprintf(message, message_cap, "KST build failed: %s", err); goto done;
         }
-        bool built = rb_kst_build(docs, edits, edit_count, new_kst, new_sizes, err, sizeof(err));
-        for (int l = 0; l < RB_LOCALES; ++l) free(orig_data[l]);
-        if (!built) { snprintf(message, message_cap, "KST build failed: %s", err); goto done; }
         Buf db = {0};
         if (!buf_append(&db, g->db_buf, g->db_size)) { rb_kst_free_outputs(new_kst); snprintf(message, message_cap, "Out of memory"); goto done; }
         bool db_ok = true;
@@ -473,157 +886,169 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
         free(new_db); new_db = NULL;
     }
 
-    /* 2. Rebuild mission module archives for enemy/encounter edits. */
-    uint16_t done_prefix[RB_MAX_EDITS]; unsigned done_count = 0;
-    for (unsigned ei = 0; ei < edit_count; ++ei) {
-        if (!edits[ei].enemy_dirty) continue;
-        if (!edits[ei].override_count && !edits[ei].enemy_count) continue;
-        uint16_t prefix = (uint16_t)(edits[ei].id % 10000);
-        bool already = false;
-        for (unsigned k = 0; k < done_count; ++k) if (done_prefix[k] == prefix) already = true;
-        if (already) continue;
-        done_prefix[done_count++] = prefix;
+    /* 2a. Build isolated custom module archives for clones with new identifiers. */
+    for (unsigned ci = 0; ci < clone_count; ++ci) {
         RbEncounter enc;
-        char err[160] = "";
-        if (!rb_game_encounter_load(g, edits[ei].id, &enc, err, sizeof(err))) {
+        const RbEdit *ed = &edits[clones[ci].edit_index];
+        if (!encounter_load_slot(g, clones[ci].donor_slot, ed->donor ? ed->donor : ed->id,
+                                 &enc, err, sizeof(err))) {
             snprintf(message, message_cap, "%s", err); goto done;
         }
         Buf mod = {0};
-        bool mod_changed = false;
         if (!buf_append(&mod, enc.module_buf, enc.module_size)) {
             rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done;
         }
-        for (int k = 0; k < RB_TABLE_COUNT; ++k) {
-            if (!enc.tab[k].present) continue;
-            bool has_override = false, has_display = false;
-            for (unsigned j = 0; j < edit_count; ++j) {
-                if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix) continue;
-                for (unsigned o = 0; o < edits[j].override_count; ++o)
-                    if (edits[j].overrides[o].table == k) has_override = true;
-                if (k == RB_TAB_EN_BASE && edits[j].enemy_count) has_display = true;
-            }
-            if (!has_override && !has_display) continue;
-            char suffix[64];
-            snprintf(suffix, sizeof(suffix), "%s.tr2", rb_table_names[k]);
-            RbEntry e0;
-            if (!rb_res_find_endswith(&enc.res, 0, 2, suffix, &e0)) continue;
-            bool localized = false;
-            for (int l = 1; l < RB_LOCALES; ++l) {
-                RbEntry el;
-                if (rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &el) && el.location != e0.location) localized = true;
-            }
-            if (localized) {
-                for (int l = 0; l < RB_LOCALES; ++l) {
-                    RbEntry ee;
-                    if (!rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &ee)) {
-                        free(mod.data); rb_game_encounter_free(&enc);
-                        snprintf(message, message_cap, "Localized %s missing in locale %d", rb_table_names[k], l); goto done;
-                    }
-                    size_t tsz = 0;
-                    uint8_t *td = rb_res_read_inline(&enc.res, &ee, &tsz);
-                    if (!td) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot read %s", rb_table_names[k]); goto done; }
-                    if (has_override) {
-                        for (unsigned j = 0; j < edit_count; ++j) {
-                            if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix || !edits[j].override_count) continue;
-                            if (!rb_tr2_apply_overrides(&td, &tsz, k, edits[j].overrides, edits[j].override_count, err, sizeof(err))) {
-                                free(td); free(mod.data); rb_game_encounter_free(&enc);
-                                snprintf(message, message_cap, "%s", err); goto done;
-                            }
-                        }
-                    }
-                    if (k == RB_TAB_EN_BASE && has_display) {
-                        RbTr2 t;
-                        if (!rb_tr2_parse(td, tsz, &t)) { free(td); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "en_base parse failed"); goto done; }
-                        int disp_col = rb_tr2_column(&t, "en_base_display_name");
-                        if (disp_col < 0 || t.count > RB_MAX_ENEMIES) { free(td); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "en_base display column invalid"); goto done; }
-                        char names[RB_MAX_ENEMIES][64]; const char *rep[RB_MAX_ENEMIES];
-                        char orig_names[RB_MAX_ENEMIES][64];
-                        for (uint32_t r = 0; r < t.count; ++r) {
-                            rb_tr2_text(&t, disp_col, r, orig_names[r], 64);
-                            snprintf(names[r], sizeof(names[r]), "%s", orig_names[r]);
-                            for (unsigned j = 0; j < edit_count; ++j) {
-                                if (!edits[j].enemy_dirty || !edits[j].enemy_count || edits[j].id % 10000 != prefix) continue;
-                                if (r < edits[j].enemy_count) snprintf(names[r], sizeof(names[r]), "%s", edits[j].enemy[r][l]);
-                            }
-                            rep[r] = names[r];
-                        }
-                        uint8_t *next = NULL; size_t next_len = 0;
-                        if (!rb_tr2_rebuild(&t, disp_col, t.count, rep, &next, &next_len)) {
-                            free(td); free(mod.data); rb_game_encounter_free(&enc);
-                            snprintf(message, message_cap, "Cannot rebuild en_base locale %d", l); goto done;
-                        }
-                        free(td); td = next; tsz = next_len;
-                    }
-                    size_t blob_len = 0;
-                    uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
-                    free(td);
-                    if (!blob) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot compress %s", rb_table_names[k]); goto done; }
-                    if (!buf_pad(&mod, 16)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
-                    uint32_t new_at = (uint32_t)mod.size;
-                    if (!buf_append(&mod, blob, blob_len)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
-                    free(blob);
-                    rb_res_patch(mod.data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
-                    mod_changed = true;
-                }
-            } else {
-                uint8_t *td = malloc(enc.tab[k].size);
-                size_t tsz = enc.tab[k].size;
-                if (!td) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
-                memcpy(td, enc.tab[k].data, tsz);
-                if (has_override) {
-                    for (unsigned j = 0; j < edit_count; ++j) {
-                        if (!edits[j].enemy_dirty || edits[j].id % 10000 != prefix || !edits[j].override_count) continue;
-                        if (!rb_tr2_apply_overrides(&td, &tsz, k, edits[j].overrides, edits[j].override_count, err, sizeof(err))) {
-                            free(td); free(mod.data); rb_game_encounter_free(&enc);
-                            snprintf(message, message_cap, "%s", err); goto done;
-                        }
-                    }
-                }
-                size_t blob_len = 0;
-                uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
-                free(td);
-                if (!blob) { free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Cannot compress %s", rb_table_names[k]); goto done; }
-                if (!buf_pad(&mod, 16)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
-                uint32_t new_at = (uint32_t)mod.size;
-                if (!buf_append(&mod, blob, blob_len)) { free(blob); free(mod.data); rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done; }
-                free(blob);
-                for (int l = 0; l < RB_LOCALES; ++l) {
-                    RbEntry ee;
-                    if (rb_res_find_endswith(&enc.res, (uint32_t)l, 2, suffix, &ee))
-                        rb_res_patch(mod.data, &ee, new_at, (uint32_t)blob_len, (uint32_t)tsz);
-                }
-                mod_changed = true;
-            }
+        unsigned member = clones[ci].edit_index;
+        bool changed = false;
+        if (!module_apply_edits(&enc, &mod, edits, &member, 1, err, sizeof(err), &changed)) {
+            free(mod.data); rb_game_encounter_free(&enc);
+            snprintf(message, message_cap, "%s", err); goto done;
+        }
+        if (!rb_res_rewrite_names(mod.data, &enc.res, clones[ci].old_ident,
+                                  clones[ci].new_ident, err, sizeof(err))) {
+            free(mod.data); rb_game_encounter_free(&enc);
+            snprintf(message, message_cap, "%s", err); goto done;
         }
         rb_game_encounter_free(&enc);
-        if (mod_changed) {
-            uint32_t block_mod = 0;
-            if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
-                free(mod.data); snprintf(message, message_cap, "Cannot append module archive"); goto done;
-            }
-            if (!game_copy) {
-                game_copy = malloc(g->game_size); if (game_copy) memcpy(game_copy, g->game_buf, g->game_size);
-            }
-            char prefix_s[32], label[160];
-            RbEntry me;
-            snprintf(prefix_s, sizeof(prefix_s), "%u_", (unsigned)prefix);
-            if (!game_copy || !rb_res_find_prefix(&g->game_res, 0, 0, prefix_s, &me) ||
-                !rb_res_label(&g->game_res, &me, label, sizeof(label)) ||
-                !rb_res_patch_all(game_copy, &g->game_res, 0, label,
-                                  (6u << 28) | block_mod, (uint32_t)mod.size, (uint32_t)mod.size)) {
-                free(mod.data); snprintf(message, message_cap, "Cannot relink mission module archive"); goto done;
-            }
-            game_changed = true;
-            free(mod.data); mod = (Buf){0};
+        uint32_t block_mod = 0;
+        if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
+            free(mod.data); snprintf(message, message_cap, "Cannot append custom module archive"); goto done;
         }
+        if (!ensure_game_buf(&game, g)) {
+            free(mod.data); snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        if (!rb_res_patch_slot_all(game.data, &g->game_res, 0, clones[ci].slot,
+                                   (6u << 28) | block_mod, (uint32_t)mod.size, (uint32_t)mod.size)) {
+            free(mod.data); snprintf(message, message_cap, "Cannot link custom module slot %u", clones[ci].slot); goto done;
+        }
+        if (!rb_res_rename_slot_all(game.data, &g->game_res, 0, clones[ci].slot,
+                                    clones[ci].new_ident, err, sizeof(err))) {
+            free(mod.data); snprintf(message, message_cap, "%s", err); goto done;
+        }
+        game_changed = true;
+        free(mod.data);
+    }
+
+    /* 2b. Rebuild module archives for stock mission enemy/encounter edits. */
+    for (unsigned si = 0; si < stock_count; ++si) {
+        RbEncounter enc;
+        if (!encounter_load_slot(g, stocks[si].slot, 0, &enc, err, sizeof(err))) {
+            snprintf(message, message_cap, "%s", err); goto done;
+        }
+        Buf mod = {0};
+        if (!buf_append(&mod, enc.module_buf, enc.module_size)) {
+            rb_game_encounter_free(&enc); snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        bool changed = false;
+        if (!module_apply_edits(&enc, &mod, edits, stocks[si].members, stocks[si].member_count,
+                                err, sizeof(err), &changed)) {
+            free(mod.data); rb_game_encounter_free(&enc);
+            snprintf(message, message_cap, "%s", err); goto done;
+        }
+        rb_game_encounter_free(&enc);
+        if (!changed) { free(mod.data); continue; }
+        uint32_t block_mod = 0;
+        if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
+            free(mod.data); snprintf(message, message_cap, "Cannot append module archive"); goto done;
+        }
+        if (!ensure_game_buf(&game, g)) {
+            free(mod.data); snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        if (!rb_res_patch_slot_all(game.data, &g->game_res, 0, stocks[si].slot,
+                                   (6u << 28) | block_mod, (uint32_t)mod.size, (uint32_t)mod.size)) {
+            free(mod.data); snprintf(message, message_cap, "Cannot relink mission module slot %u", stocks[si].slot); goto done;
+        }
+        game_changed = true;
+        free(mod.data);
+    }
+
+    /* 2b-2. Patch the unused mission-order category label (source_code_text
+     * row 1096, "Category 6") to "Custom Missions" in all three locales. */
+    if (clone_count) {
+        static const uint8_t custom_label[] = {
+            'C',0,'u',0,'s',0,'t',0,'o',0,'m',0,' ',0,'M',0,'i',0,'s',0,'s',0,'i',0,'o',0,'n',0,'s',0,0,0
+        };
+        for (int l = 0; l < RB_LOCALES; ++l) {
+            RbEntry ce;
+            if (!rb_res_find(&g->game_res, (uint32_t)l, 2,
+                             "data-GameData-game-db-source_code_text-Tr2-source_code_text.tr2",
+                             &ce)) {
+                snprintf(message, message_cap, "source_code_text.tr2 missing in locale %d", l); goto done;
+            }
+            size_t csz = 0;
+            uint8_t *cd = read_entry_bytes(g, &ce, &csz);
+            RbTr2 st;
+            if (!cd || !rb_tr2_parse(cd, csz, &st)) {
+                free(cd); snprintf(message, message_cap, "Cannot parse source_code_text.tr2 locale %d", l); goto done;
+            }
+            int col = rb_tr2_column(&st, "source_code_text");
+            int row = rb_tr2_row_index(&st, 1096);
+            if (col < 0 || row < 0) {
+                free(cd); snprintf(message, message_cap, "Custom category label row missing"); goto done;
+            }
+            const uint8_t **raw = calloc(st.count ? st.count : 1, sizeof(*raw));
+            uint32_t *lens = calloc(st.count ? st.count : 1, sizeof(*lens));
+            if (!raw || !lens) {
+                free(raw); free(lens); free(cd);
+                snprintf(message, message_cap, "Out of memory"); goto done;
+            }
+            for (uint32_t r = 0; r < st.count; ++r) {
+                if ((int)r == row) { raw[r] = custom_label; lens[r] = sizeof(custom_label); }
+                else {
+                    uint32_t len = 0;
+                    const uint8_t *cell = rb_tr2_cell(&st, col, r, &len);
+                    if (!cell) { free(raw); free(lens); free(cd); snprintf(message, message_cap, "Bad source_code_text cell"); goto done; }
+                    raw[r] = cell; lens[r] = len;
+                }
+            }
+            uint8_t *td = NULL; size_t tsz = 0;
+            bool built = rb_tr2_rebuild_raw(&st, col, st.count, raw, lens, &td, &tsz);
+            free(raw); free(lens); free(cd);
+            if (!built) { free(td); snprintf(message, message_cap, "Cannot rebuild source_code_text.tr2 locale %d", l); goto done; }
+            size_t blob_len = 0;
+            uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
+            free(td);
+            if (!blob) { snprintf(message, message_cap, "Cannot compress source_code_text.tr2"); goto done; }
+            uint32_t block = 0;
+            if (!append_patch(patch_out, &append_pos, blob, blob_len, &block)) {
+                free(blob); snprintf(message, message_cap, "Cannot append source_code_text.tr2"); goto done;
+            }
+            free(blob);
+            if (!ensure_game_buf(&game, g)) { snprintf(message, message_cap, "Out of memory"); goto done; }
+            rb_res_patch(game.data, &ce, (6u << 28) | block, (uint32_t)blob_len, (uint32_t)tsz);
+            game_changed = true;
+        }
+    }
+
+    /* 2c. Extend MissionModuleID_tbl and point clone KST rows at the new entries. */
+    if (clone_count) {
+        if (!ensure_game_buf(&game, g)) { snprintf(message, message_cap, "Out of memory"); goto done; }
+        if (!buf_pad(&game, 16)) { snprintf(message, message_cap, "Out of memory"); goto done; }
+        uint32_t table_at = (uint32_t)game.size;
+        for (uint32_t i = 0; i < orig_module_count; ++i) {
+            uint8_t tmp[4]; wr32g(tmp, module_words[i]);
+            if (!buf_append(&game, tmp, 4)) { snprintf(message, message_cap, "Out of memory"); goto done; }
+        }
+        for (unsigned ci = 0; ci < clone_count; ++ci) {
+            uint8_t tmp[4]; wr32g(tmp, clones[ci].slot);
+            if (!buf_append(&game, tmp, 4)) { snprintf(message, message_cap, "Out of memory"); goto done; }
+        }
+        uint32_t words = orig_module_count + clone_count;
+        for (uint32_t l = 0; l < g->game_res.total_languages; ++l) {
+            RbEntry e;
+            if (!rb_res_find(&g->game_res, l, 5, "MissionModuleID_tbl", &e)) continue;
+            if (g->game_res.shared && l > 0) break;
+            rb_res_patch(game.data, &e, (12u << 28) | table_at, words, 0);
+        }
+        game_changed = true;
     }
 
     /* 3. Rebuild the parent directory chain in dependency order. */
     if (base_changed) {
-        if (!game_copy) { game_copy = malloc(g->game_size); if (game_copy) memcpy(game_copy, g->game_buf, g->game_size); }
+        if (!ensure_game_buf(&game, g)) { snprintf(message, message_cap, "Out of memory"); goto done; }
         uint32_t block = 0;
-        if (!game_copy || !append_patch(patch_out, &append_pos, base_copy, g->base_size, &block) ||
-            !rb_res_patch_all(game_copy, &g->game_res, 0, "god_g999_Base.res",
+        if (!append_patch(patch_out, &append_pos, base_copy, g->base_size, &block) ||
+            !rb_res_patch_all(game.data, &g->game_res, 0, "god_g999_Base.res",
                               (6u << 28) | block, (uint32_t)g->base_size, (uint32_t)g->base_size)) {
             snprintf(message, message_cap, "Cannot relink god_g999_Base.res"); goto done;
         }
@@ -632,9 +1057,9 @@ bool rb_game_build(RbGame *g, const RbEdit *edits, unsigned edit_count,
     if (game_changed) {
         if (!menu_copy) { menu_copy = malloc(g->menu_size); if (menu_copy) memcpy(menu_copy, g->menu_buf, g->menu_size); }
         uint32_t block = 0;
-        if (!menu_copy || !append_patch(patch_out, &append_pos, game_copy, g->game_size, &block) ||
+        if (!menu_copy || !append_patch(patch_out, &append_pos, game.data, game.size, &block) ||
             !rb_res_patch_all(menu_copy, &g->menu_res, 0, "god_game.res",
-                              (6u << 28) | block, (uint32_t)g->game_size, (uint32_t)g->game_size)) {
+                              (6u << 28) | block, (uint32_t)game.size, (uint32_t)game.size)) {
             snprintf(message, message_cap, "Cannot relink god_game.res"); goto done;
         }
         menu_changed = true;
@@ -672,7 +1097,11 @@ done:
     if (patch_out) fclose(patch_out);
     if (sys_out) fclose(sys_out);
     if (!ok) { remove(PATCH_NEXT); remove(SYSTEM_NEXT); }
-    free(base_copy); free(menu_copy); free(game_copy); free(sys_copy);
-    free(new_module); free(new_db);
+    if (docs_loaded)
+        for (int l = 0; l < RB_LOCALES; ++l) free(orig_kst_data[l]);
+    free(module_table); free(module_words); free(clones); free(stocks); free(unused);
+    free(game.data);
+    free(base_copy); free(menu_copy); free(sys_copy);
+    free(new_db);
     return ok;
 }
