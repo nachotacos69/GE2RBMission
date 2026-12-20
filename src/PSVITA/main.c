@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.08"
+#define BUILD_VERSION "00.09"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -56,6 +56,7 @@ static char status[300] = "Choose a mission to begin.";
 static bool controls_ready, done;
 static uint32_t input_prev;
 static bool picture_loaded;
+static bool icons_loaded;
 
 typedef enum { RANKS_DIFFICULTY, RANKS_EXTRAS, RANKS_GE2RB } RankKind;
 typedef struct {
@@ -127,6 +128,7 @@ static void loading_overlay_cb(void *user, const char *phase, unsigned current, 
     ui_present();
 }
 static RbEdit *find_edit(uint16_t id);
+static uint16_t catalog_max_mission_id(void);
 static const char *rank_label(unsigned order, unsigned rank, char *buf, size_t cap)
 {
     const OrderDef *def = &order_defs[order];
@@ -301,6 +303,45 @@ typedef struct {
     RbLsdDevice lsd[2];
 } RbEdit04;
 typedef char rb_edit04_size_check[(sizeof(RbEdit04) == 17884) ? 1 : -1];
+/* Format 05 stored the reward and legacy icon arrays but had no expected-enemy
+ * card list.  Keep the exact old layout for transparent project migration. */
+typedef struct {
+    uint16_t id;
+    uint16_t donor;
+    uint8_t is_clone;
+    uint8_t kst_dirty;
+    uint8_t meta_dirty;
+    uint8_t enemy_dirty;
+    uint16_t time;
+    uint8_t type, variant, rank, field;
+    uint8_t enemy_count;
+    uint8_t override_count;
+    uint8_t reserved[2];
+    char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+    RbOverride overrides[RB_MAX_OVERRIDES];
+    RbClassOp class_ops[RB_MAX_CLASS_OPS];
+    uint8_t class_op_count;
+    uint8_t bgm_dirty;
+    uint16_t bgm[5];
+    uint8_t deleted_quests[256];
+    uint8_t lsd_dirty;
+    uint8_t lsd_custom[2];
+    uint8_t lsd_pad;
+    uint16_t lsd_device[2];
+    RbLsdDevice lsd[2];
+    uint8_t reward_dirty;
+    uint8_t reward_pad[3];
+    uint16_t reward_id[32];
+    uint8_t reward_weight[32];
+    uint8_t reward_qty[32];
+    uint8_t reward_extra[32];
+    uint8_t icon_dirty;
+    uint8_t icon_count;
+    uint8_t icon_pad[2];
+    uint16_t icons[RB_MAX_ICONS];
+} RbEdit05;
+typedef char rb_edit05_size_check[(sizeof(RbEdit05) == 42756) ? 1 : -1];
 
 static void migrate_old_overrides(RbEdit *dst, const RbOverrideOld *src, unsigned count)
 {
@@ -332,7 +373,7 @@ static bool save_project(void)
     size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
     uint8_t *buf = calloc(1, total);
     if (!buf) return false;
-    memcpy(buf, "GE2RBD05", 8);
+    memcpy(buf, "GE2RBD06", 8);
     buf[8] = 1;
     buf[12] = (uint8_t)edit_count; buf[13] = (uint8_t)(edit_count >> 8);
     buf[14] = (uint8_t)(edit_count >> 16); buf[15] = (uint8_t)(edit_count >> 24);
@@ -354,13 +395,15 @@ static bool parse_project_file(const char *path, bool *migrated)
     bool format03 = !memcmp(hdr, "GE2RBD03", 8);
     bool format04 = !memcmp(hdr, "GE2RBD04", 8);
     bool format05 = !memcmp(hdr, "GE2RBD05", 8);
-    if (!format02 && !format03 && !format04 && !format05) {
+    bool format06 = !memcmp(hdr, "GE2RBD06", 8);
+    if (!format02 && !format03 && !format04 && !format05 && !format06) {
         log_warn("Project %s: unknown format %.8s", path, (const char *)hdr);
         fclose(f); return false;
     }
     unsigned declared = hdr[12] | (unsigned)hdr[13] << 8 | (unsigned)hdr[14] << 16 | (unsigned)hdr[15] << 24;
     if (declared > RB_MAX_EDITS) { fclose(f); log_warn("Project %s: too many drafts (%u)", path, declared); return false; }
-    size_t rec = format05 ? sizeof(RbEdit) : format04 ? sizeof(RbEdit04) : format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
+    size_t rec = format06 ? sizeof(RbEdit) : format05 ? sizeof(RbEdit05) : format04 ? sizeof(RbEdit04) :
+                 format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
     size_t available = sz > 16 ? (size_t)(sz - 16) / rec : 0;
     unsigned count = declared;
     if (available < count) {
@@ -369,8 +412,46 @@ static bool parse_project_file(const char *path, bool *migrated)
     }
     if (count > RB_MAX_EDITS) count = RB_MAX_EDITS;
     if (!count && declared) { fclose(f); log_warn("Project %s: no complete drafts", path); return false; }
-    if (format05) {
+    if (format06) {
         if (count && fread(edits, sizeof(RbEdit), count, f) != count) { fclose(f); return false; }
+    } else if (format05) {
+        RbEdit05 *old = calloc(count ? count : 1, sizeof(*old));
+        if (!old) { fclose(f); return false; }
+        if (count && fread(old, sizeof(RbEdit05), count, f) != count) { free(old); fclose(f); return false; }
+        for (unsigned i = 0; i < count; ++i) {
+            memset(&edits[i], 0, sizeof(edits[i]));
+            edits[i].id = old[i].id; edits[i].donor = old[i].donor;
+            edits[i].is_clone = old[i].is_clone; edits[i].kst_dirty = old[i].kst_dirty;
+            edits[i].meta_dirty = old[i].meta_dirty; edits[i].enemy_dirty = old[i].enemy_dirty;
+            edits[i].time = old[i].time;
+            edits[i].type = old[i].type; edits[i].variant = old[i].variant;
+            edits[i].rank = old[i].rank; edits[i].field = old[i].field;
+            edits[i].enemy_count = old[i].enemy_count; edits[i].override_count = old[i].override_count;
+            memcpy(edits[i].reserved, old[i].reserved, sizeof(edits[i].reserved));
+            memcpy(edits[i].str, old[i].str, sizeof(edits[i].str));
+            memcpy(edits[i].enemy, old[i].enemy, sizeof(edits[i].enemy));
+            memcpy(edits[i].overrides, old[i].overrides, sizeof(edits[i].overrides));
+            edits[i].class_op_count = old[i].class_op_count <= RB_MAX_CLASS_OPS ? old[i].class_op_count : 0;
+            memcpy(edits[i].class_ops, old[i].class_ops, edits[i].class_op_count * sizeof(RbClassOp));
+            edits[i].bgm_dirty = old[i].bgm_dirty;
+            memcpy(edits[i].bgm, old[i].bgm, sizeof(edits[i].bgm));
+            memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
+            edits[i].lsd_dirty = old[i].lsd_dirty;
+            memcpy(edits[i].lsd_custom, old[i].lsd_custom, sizeof(edits[i].lsd_custom));
+            memcpy(edits[i].lsd_device, old[i].lsd_device, sizeof(edits[i].lsd_device));
+            memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
+            edits[i].reward_dirty = old[i].reward_dirty;
+            memcpy(edits[i].reward_id, old[i].reward_id, sizeof(edits[i].reward_id));
+            memcpy(edits[i].reward_weight, old[i].reward_weight, sizeof(edits[i].reward_weight));
+            memcpy(edits[i].reward_qty, old[i].reward_qty, sizeof(edits[i].reward_qty));
+            memcpy(edits[i].reward_extra, old[i].reward_extra, sizeof(edits[i].reward_extra));
+            /* +0x11c is the support-NPC class array, not the expected-enemy
+             * card list. Drop the legacy mislabelled edits; the real 0..96
+             * Aragami card frames are loaded from +0xf8 when the icon screen
+             * is opened. */
+        }
+        free(old);
+        log_write("Migrated %u drafts from project format 05 to 06", count);
     } else if (format04) {
         RbEdit04 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -400,7 +481,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 04 to 05", count);
+        log_write("Migrated %u drafts from project format 04 to 06", count);
     } else if (format03) {
         RbEdit03 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -425,7 +506,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 03 to 05", count);
+        log_write("Migrated %u drafts from project format 03 to 06", count);
     } else {
         RbEdit02 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -445,11 +526,11 @@ static bool parse_project_file(const char *path, bool *migrated)
             migrate_old_overrides(&edits[i], old[i].overrides, old[i].override_count);
         }
         free(old);
-        log_write("Migrated %u drafts from project format 02 to 05", count);
+        log_write("Migrated %u drafts from project format 02 to 06", count);
     }
     fclose(f);
     edit_count = count;
-    *migrated = !format05;
+    *migrated = !format06;
     log_write("Loaded project %s: %u draft(s)", path, count);
     return true;
 }
@@ -492,6 +573,10 @@ static void load_project(void)
         edits[i].reward_dirty = edits[i].reward_dirty ? 1 : 0;
         edits[i].icon_dirty = edits[i].icon_dirty ? 1 : 0;
         if (edits[i].icon_count > RB_MAX_ICONS) edits[i].icon_count = 0;
+        edits[i].enemy_icon_dirty = edits[i].enemy_icon_dirty ? 1 : 0;
+        if (edits[i].enemy_icon_count > 5) edits[i].enemy_icon_count = 0;
+        for (int ii = 0; ii < 5; ++ii)
+            if (edits[i].enemy_icons[ii] > 96) edits[i].enemy_icons[ii] = 0;
         for (int s = 0; s < 2; ++s) {
             edits[i].lsd_custom[s] = edits[i].lsd_custom[s] ? 1 : 0;
             if (edits[i].lsd[s].effect_count > 3) edits[i].lsd[s].effect_count = 0;
@@ -502,14 +587,44 @@ static void load_project(void)
             const RcMission *cm = rc_find(&catalog, edits[i].id);
             if (cm) edits[i].reserved[0] = cm->category;
         }
-        if (edits[i].is_clone && edits[i].id >= 10000 && edits[i].id < 20000) {
-            uint16_t moved = 0;
-            if (choose_clone_id_excluding(edits[i].donor, edits[i].id, &moved)) {
-                log_write("Migrated hidden clone ID %u to %u", edits[i].id, moved);
-                edits[i].id = moved;
-                migrated = true;
-            }
+    }
+    /* Clone IDs must sort after the last stock mission index (31299+) so the
+     * game's Mission Order indexing always finds the custom row after all
+     * stock entries. Move old draft slots (30000..31298, hidden 10xxx/20xxx
+     * and duplicate post-max IDs) to the next free post-max IDs. */
+    uint16_t stock_max = catalog_max_mission_id();
+    uint8_t clone_keep[RB_MAX_EDITS];
+    memset(clone_keep, 0, sizeof(clone_keep));
+    for (unsigned i = 0; i < edit_count; ++i) {
+        if (!edits[i].is_clone) continue;
+        bool valid = edits[i].id > stock_max && edits[i].id <= 39999 &&
+                     !rc_find(&catalog, edits[i].id);
+        for (unsigned j = 0; j < i && valid; ++j)
+            if (edits[j].is_clone && clone_keep[j] && edits[j].id == edits[i].id) valid = false;
+        clone_keep[i] = valid ? 1 : 0;
+    }
+    for (unsigned i = 0; i < edit_count; ++i) {
+        if (!edits[i].is_clone || clone_keep[i]) continue;
+        uint32_t start = stock_max >= 30000 ? (uint32_t)stock_max + 1u : 30000u;
+        uint16_t old_id = edits[i].id;
+        bool moved = false;
+        for (uint32_t cand = start; cand <= 39999u; ++cand) {
+            if (rc_find(&catalog, (uint16_t)cand)) continue;
+            bool taken = false;
+            for (unsigned j = 0; j < edit_count; ++j)
+                if (j != i && edits[j].is_clone && clone_keep[j] && edits[j].id == cand) {
+                    taken = true; break;
+                }
+            if (taken) continue;
+            edits[i].id = (uint16_t)cand;
+            clone_keep[i] = 1;
+            moved = true;
+            migrated = true;
+            log_write("Migrated custom clone ID %u to post-stock slot %u (stock max %u)",
+                      old_id, cand, stock_max);
+            break;
         }
+        if (!moved) log_warn("No free post-stock clone slot for draft ID %u", old_id);
     }
     if (migrated) save_project();
     log_write("Loaded %u saved mission drafts", edit_count);
@@ -525,39 +640,31 @@ static bool ensure_game(char *err, size_t errcap)
     }
     return true;
 }
+static uint16_t catalog_max_mission_id(void)
+{
+    uint16_t max_id = 0;
+    for (unsigned i = 0; i < catalog.count; ++i)
+        if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
+    return max_id;
+}
 static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out)
 {
     (void)donor;
-    RbKst live[RB_LOCALES];
-    uint8_t *data[RB_LOCALES] = {0};
-    size_t sizes[RB_LOCALES] = {0};
-    char err[128] = "";
-    bool have_live = game.opened && rb_game_kst(&game, data, sizes, live, err, sizeof(err));
-    uint16_t max_id = have_live ? (uint16_t)live[0].max_id : 0;
-    if (!have_live)
-        for (unsigned i = 0; i < catalog.count; ++i)
-            if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
-    /* Allocate only IDs in the real KST bitmap, and check every stored locale
-     * so an ID can never shadow a mission missing from the display catalog. */
-    for (unsigned cand = 30000; cand <= max_id && cand <= 65535; ++cand) {
-        bool occupied = rc_find(&catalog, (uint16_t)cand) != NULL;
-        if (have_live) {
-            for (int l = 0; l < RB_LOCALES; ++l) {
-                const uint8_t *row = NULL;
-                if (!rb_kst_row(&live[l], (uint16_t)cand, &row, NULL)) continue;
-                bool stale_custom = row[4] == 2 && row[5] == 4 &&
-                                    row[0xf0] == 7 && row[0xf1] == 0;
-                if (!stale_custom || (uint16_t)cand != skip_id) occupied = true;
-            }
-        }
-        if (occupied) continue;
+    uint32_t max_stock = catalog_max_mission_id();
+    /* Custom clones must sort after every stock mission. Mission Order uses
+     * the stock mission index range up to the last KST row (31298 in PCSE
+     * 01.01); allocating 31299+ keeps the new row after the final stock entry
+     * instead of dropping it into an arbitrary vacant 30xxx hole. The KST
+     * bitmap is extended automatically if the clone count passes the current
+     * last page. */
+    uint32_t start = max_stock >= 30000 ? (uint32_t)max_stock + 1u : 30000u;
+    for (uint32_t cand = start; cand <= 39999u; ++cand) {
+        if (rc_find(&catalog, (uint16_t)cand)) continue;
         RbEdit *existing = find_edit((uint16_t)cand);
         if (existing && (uint16_t)cand != skip_id) continue;
         *out = (uint16_t)cand;
-        for (int l = 0; l < RB_LOCALES; ++l) free(data[l]);
         return true;
     }
-    for (int l = 0; l < RB_LOCALES; ++l) free(data[l]);
     return false;
 }
 static bool choose_clone_id(uint16_t donor, uint16_t *out)
@@ -633,7 +740,7 @@ static const char *editor_field_label(unsigned row)
     case ED_SPAWNS: return "Spawns (quest_flow.tr2)";
     case ED_LINKSUPPORT: return "Link Support Device (2 slots)";
     case ED_REWARDS: return "Mission rewards (32 slots)";
-    case ED_ICONS: return "Mission enemy icon array";
+    case ED_ICONS: return "Expected enemy icons (Aragami cards)";
     case ED_ENEMYDB: return "Enemy database";
     case ED_AUDIO: return "Mission BGM slots / preview";
     default: return "";
@@ -1913,8 +2020,8 @@ static const char *quest_col_label(int col)
 
 static void format_ticks_seconds(uint32_t ticks, char *out, size_t cap)
 {
-    /* quest_flow timers run at 30 ticks per second. Show hundredths using
-     * integer math so the display is stable across Vita and host builds. */
+    /* quest_flow elapse timers run at 30 ticks per second. Show hundredths
+     * using integer math so the display is stable on both Vita and host. */
     uint32_t hundredths = (ticks % 30u) * 100u / 30u;
     snprintf(out, cap, "%u ticks (%.2u.%02u s)", ticks, ticks / 30u, hundredths);
 }
@@ -2120,16 +2227,18 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                     } else {
                         char ttl[120];
                         if (cur == 0 || cur == 4 || cur == 7) {
-                            char current_time[48];
+                            char current_time[64];
                             format_ticks_seconds(v, current_time, sizeof(current_time));
-                            snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks", quest_col_label(cur), row_id, current_time);
+                            snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks",
+                                     quest_col_label(cur), row_id, current_time);
                         } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
                         picked = number_prompt(ttl, v, &nv);
                         if (picked) {
                             uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
                             if ((cur == 0 || cur == 4 || cur == 7) && nv > max_ticks) {
-                                snprintf(status, sizeof(status), "Timer must be 0..%u ticks (0..%u seconds).", max_ticks,
-                                         working.time ? working.time : 5999u);
+                                char max_desc[64];
+                                format_ticks_seconds(max_ticks, max_desc, sizeof(max_desc));
+                                snprintf(status, sizeof(status), "Timer must be 0..%s.", max_desc);
                                 picked = false;
                             } else if (cur == 13 && nv > 16) {
                                 snprintf(status, sizeof(status), "Spawn count must be 0..16"); picked = false;
@@ -2803,85 +2912,136 @@ static void open_rewards_screen(void)
     rb_game_articles_free(articles);
 }
 
+static bool choose_enemy_icon(unsigned current, uint8_t *out)
+{
+    unsigned sel = current <= 96 ? current : 0;
+    for (;;) {
+        unsigned page = sel / 12, start = page * 12;
+        ui_begin();
+        ui_text_box(24, 10, 912, 30, 22, GOLD, "Enemy icon picker — AvatarCard_Aragami.gxt");
+        ui_text_box(24, 40, 912, 18, 13, MUTED,
+                    "97 real game Aragami cards. Frame 96 is the stock UNKNOWN placeholder.");
+        for (unsigned r = 0; r < 4; ++r) {
+            for (unsigned c = 0; c < 3; ++c) {
+                unsigned idx = start + r * 3 + c;
+                if (idx >= 97) continue;
+                int x = 28 + (int)c * 188;
+                int y = 68 + (int)r * 102;
+                ui_fill(x - 3, y - 3, 182, 98, idx == sel ? SELECTED : PANEL);
+                ui_icon(idx, x + 2, y, 172, 78);
+                char lab[40];
+                snprintf(lab, sizeof(lab), "Frame %u%s", idx, idx == 96 ? "  UNKNOWN" : "");
+                ui_text_box(x + 4, y + 79, 170, 16, 12, idx == sel ? GOLD : TEXT, lab);
+            }
+        }
+        ui_fill(604, 68, 332, 150, PANEL);
+        ui_icon(sel, 612, 72, 316, 141);
+        char info[128];
+        snprintf(info, sizeof(info), "Selected: frame %u%s", sel,
+                 sel == 96 ? " (UNKNOWN placeholder)" : "");
+        ui_text_box(604, 224, 332, 22, 16, GOLD, info);
+        ui_text_box(604, 250, 332, 70, 14, MUTED,
+                    sel == 96 ? "Replace the UNKNOWN placeholder with a real Aragami card for the mission info panel."
+                              : "This frame is written directly to the mission.kst expected-enemy icon slot.");
+        ui_text_box(24, 486, 912, 22, 15, GOLD,
+                    "Arrows choose card   L/R page   Cross apply   Circle cancel");
+        char pg[64];
+        snprintf(pg, sizeof(pg), "Page %u / 9   Frame %u", page + 1, sel);
+        ui_text_box(24, 514, 912, 20, 14, TEXT, pg);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel >= 3) sel -= 3; }
+        if (p & SCE_CTRL_DOWN) { if (sel + 3 < 97) sel += 3; }
+        if (p & SCE_CTRL_LEFT) { if (sel) --sel; }
+        if (p & SCE_CTRL_RIGHT) { if (sel + 1 < 97) ++sel; }
+        if (p & SCE_CTRL_LTRIGGER) { if (sel >= 12) sel -= 12; else sel = 0; }
+        if (p & SCE_CTRL_RTRIGGER) { sel += 12; if (sel >= 97) sel = 96; }
+        if (p & SCE_CTRL_CROSS) { *out = (uint8_t)sel; return true; }
+        if (p & SCE_CTRL_CIRCLE) return false;
+    }
+}
+
 static void open_icons_screen(void)
 {
     char err[200] = "";
     if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
-    if (!working.icon_dirty) {
+    if (!working.enemy_icon_dirty) {
         uint16_t source = edit_module_mission(&working);
-        uint16_t n = 0;
-        uint16_t tmp[RB_MAX_ICONS];
-        memset(tmp, 0, sizeof(tmp));
-        if (!rb_game_mission_icons(&game, source, &n, tmp, err, sizeof(err))) {
+        uint8_t n = 0, tmp[5] = {0};
+        if (!rb_game_mission_enemy_icons(&game, source, &n, tmp, err, sizeof(err))) {
             snprintf(status, sizeof(status), "%s", err); return;
         }
-        working.icon_count = (uint8_t)(n > RB_MAX_ICONS ? RB_MAX_ICONS : n);
-        memcpy(working.icons, tmp, sizeof(tmp));
+        working.enemy_icon_count = n > 5 ? 5 : n;
+        memcpy(working.enemy_icons, tmp, 5);
+        for (unsigned i = 0; i < 5; ++i)
+            if (working.enemy_icons[i] > 96) working.enemy_icons[i] = 0;
     }
-    unsigned sel = 0, scroll = 0;
+    unsigned sel = 0;
     for (;;) {
-        ui_begin();
-        ui_text_box(26, 12, 910, 30, 22, GOLD, "Mission enemy icon array — mission.kst +0x11c");
-        ui_text_box(26, 42, 910, 20, 14, MUTED,
-                    "Each entry is two bytes: enemy icon ID (low byte) and parameter/state (high byte).");
-        unsigned count = working.icon_count > RB_MAX_ICONS ? RB_MAX_ICONS : working.icon_count;
+        unsigned count = working.enemy_icon_count > 5 ? 5 : working.enemy_icon_count;
         if (count && sel >= count) sel = count - 1;
-        unsigned page = 10;
-        if (sel < scroll) scroll = sel;
-        if (sel >= scroll + page) scroll = sel - page + 1;
-        for (unsigned r = 0; r < page && scroll + r < count; ++r) {
-            unsigned idx = scroll + r;
-            int y = 72 + (int)r * 38;
-            ui_fill(26, y, 908, 34, idx == sel ? SELECTED : PANEL);
-            uint16_t raw = working.icons[idx];
+        ui_begin();
+        ui_text_box(26, 12, 910, 30, 22, GOLD, "Expected enemy icons — mission.kst +0xf8/+0xf9");
+        ui_text_box(26, 42, 910, 20, 14, MUTED,
+                    "1..5 Aragami card frames (0..96) from AvatarCard_Aragami.gxt; frame 96 is UNKNOWN.");
+        for (unsigned i = 0; i < count; ++i) {
+            int y = 70 + (int)i * 76;
+            ui_fill(26, y, 908, 70, i == sel ? SELECTED : PANEL);
+            if (ui_icons_ready()) ui_icon(working.enemy_icons[i], 34, y + 4, 136, 62);
+            else {
+                ui_fill(34, y + 4, 136, 62, 0xff2f1f15);
+                ui_text_box(38, y + 24, 128, 18, 12, MUTED, "icons.vdb missing");
+            }
             char line[220];
-            snprintf(line, sizeof(line), "Slot %2u   raw %-5u   icon %-3u   param %-3u",
-                     idx + 1, raw, raw & 0xFFu, raw >> 8);
-            ui_text_box(38, y + 7, 884, 22, 16, TEXT, line);
+            snprintf(line, sizeof(line), "Slot %u   frame %u%s", i + 1,
+                     working.enemy_icons[i],
+                     working.enemy_icons[i] == 96 ? "   [UNKNOWN placeholder]" : "");
+            ui_text_box(184, y + 10, 730, 24, 18, TEXT, line);
+            snprintf(line, sizeof(line), "mission.kst +0xf9[%u] = %u", i, working.enemy_icons[i]);
+            ui_text_box(184, y + 38, 730, 20, 14, MUTED, line);
         }
-        if (!count) ui_text_box(60, 220, 820, 30, 20, MUTED, "No icon entries. Press Select to add one.");
+        if (!count) {
+            ui_fill(26, 110, 908, 80, PANEL);
+            ui_text_box(44, 130, 870, 30, 18, MUTED,
+                        "No expected enemy icons. Press Select to add one.");
+        }
         ui_text_box(26, 462, 910, 22, 15, GOLD,
-                    "Up/Down slot   L/R page   Cross edit icon ID   Square edit param   Triangle delete   Select add");
-        ui_text_box(26, 492, 910, 20, 14, MUTED,
-                    "Clones inherit donor icons unless this array is edited; legacy clone rows are rebuilt from the donor on Build.");
-        ui_text_box(26, 516, 910, 20, 14, TEXT, status);
+                    "Up/Down slot   Cross change icon (preview picker)   Triangle remove   Select add");
+        ui_text_box(26, 488, 910, 20, 14, MUTED,
+                    "The Mission Order info panel displays these Aragami cards. Build writes +0xf8/+0xf9.");
+        ui_text_box(26, 512, 910, 20, 14, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (count && (p & SCE_CTRL_UP)) { if (sel) --sel; }
         if (count && (p & SCE_CTRL_DOWN)) { if (sel + 1 < count) ++sel; }
-        if (p & (SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER)) { if (sel >= page) sel -= page; else sel = 0; }
-        if (p & (SCE_CTRL_RIGHT | SCE_CTRL_RTRIGGER)) { sel += page; if (count && sel >= count) sel = count - 1; }
-        if ((p & SCE_CTRL_CROSS) && count) {
-            uint32_t v = working.icons[sel] & 0xFFu;
-            if (number_prompt("Enemy icon ID (0..255)", v, &v) && v <= 255) {
-                working.icons[sel] = (uint16_t)((working.icons[sel] & 0xFF00u) | v);
-                working.icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
-                snprintf(status, sizeof(status), "Icon %u low byte set to %u.", sel + 1, v);
+        if (count && (p & SCE_CTRL_CROSS)) {
+            uint8_t frame = 0;
+            if (choose_enemy_icon(working.enemy_icons[sel], &frame)) {
+                working.enemy_icons[sel] = frame;
+                working.enemy_icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+                snprintf(status, sizeof(status), "Icon slot %u set to frame %u%s.",
+                         sel + 1, frame, frame == 96 ? " (UNKNOWN)" : "");
             }
         }
-        if ((p & SCE_CTRL_SQUARE) && count) {
-            uint32_t v = working.icons[sel] >> 8;
-            if (number_prompt("Enemy icon param (0..255)", v, &v) && v <= 255) {
-                working.icons[sel] = (uint16_t)((working.icons[sel] & 0x00FFu) | (v << 8));
-                working.icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
-                snprintf(status, sizeof(status), "Icon %u high byte set to %u.", sel + 1, v);
-            }
-        }
-        if ((p & SCE_CTRL_TRIANGLE) && count) {
-            for (unsigned i = sel; i + 1 < count; ++i) working.icons[i] = working.icons[i + 1];
-            working.icons[count - 1] = 0;
-            working.icon_count = (uint8_t)(count - 1);
-            working.icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+        if (count && (p & SCE_CTRL_TRIANGLE)) {
+            for (unsigned i = sel; i + 1 < count; ++i) working.enemy_icons[i] = working.enemy_icons[i + 1];
+            working.enemy_icons[count - 1] = 0;
+            working.enemy_icon_count = (uint8_t)(count - 1);
+            working.enemy_icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+            if (sel && sel >= count - 1) --sel;
             snprintf(status, sizeof(status), "Icon slot removed.");
         }
         if (p & SCE_CTRL_SELECT) {
-            if (count >= RB_MAX_ICONS) snprintf(status, sizeof(status), "Icon array full (64 slots).");
+            if (count >= 5) snprintf(status, sizeof(status), "Icon list full (5 slots).");
             else {
-                working.icons[count] = 0;
-                working.icon_count = (uint8_t)(count + 1);
-                working.icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
-                sel = count;
-                snprintf(status, sizeof(status), "Empty icon slot added.");
+                uint8_t frame = 0;
+                if (choose_enemy_icon(0, &frame)) {
+                    working.enemy_icons[count] = frame;
+                    working.enemy_icon_count = (uint8_t)(count + 1);
+                    working.enemy_icon_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+                    sel = count;
+                    snprintf(status, sizeof(status), "Icon slot %u added (frame %u).", count + 1, frame);
+                }
             }
         }
         if (p & SCE_CTRL_CIRCLE) break;
@@ -2912,20 +3072,11 @@ static void open_editor(uint16_t id, bool clone_new)
         working = *e; working_new = false; working_dirty = false;
     } else if (clone_new) {
         if (!m) { snprintf(status, sizeof(status), "Select a stock mission to clone."); return; }
-        char game_err[160] = "";
-        if (!ensure_game(game_err, sizeof(game_err))) {
-            snprintf(status, sizeof(status), "Cannot check mission ID availability: %.120s", game_err);
-            return;
-        }
         uint16_t new_id = 0;
-        if (!choose_clone_id(id, &new_id)) {
-            snprintf(status, sizeof(status), "No vacant custom mission ID fits the game's KST index table.");
-            return;
-        }
+        if (!choose_clone_id(id, &new_id)) { snprintf(status, sizeof(status), "No free clone slot for this mission."); return; }
         active_clone_donor = (uint16_t)(id % 10000);
         init_edit_from_mission(&working, m, true, new_id);
         working_new = true; working_dirty = true;
-        snprintf(status, sizeof(status), "Reserved vacant custom mission ID %u (donor %u).", new_id, id);
     } else {
         RbEdit *existing = find_edit(id);
         if (existing) { working = *existing; working_new = false; working_dirty = false; }
@@ -2965,7 +3116,11 @@ static void open_editor(uint16_t id, bool clone_new)
                 else snprintf(value, sizeof(value), "Cross to choose / customise");
             }
             else if (r == ED_REWARDS) snprintf(value, sizeof(value), "%s", working.reward_dirty ? "edited" : "Cross to edit 32 slots");
-            else if (r == ED_ICONS) snprintf(value, sizeof(value), "%s", working.icon_dirty ? "edited" : "Cross to edit icons");
+            else if (r == ED_ICONS) {
+                if (working.enemy_icon_dirty)
+                    snprintf(value, sizeof(value), "%u card(s) selected", working.enemy_icon_count);
+                else snprintf(value, sizeof(value), "Cross to preview/edit");
+            }
             else if (r == ED_ENEMYDB) snprintf(value, sizeof(value), "%s", enemy_db_count() ? "Cross to browse" : "Cross to load");
             else if (r == ED_AUDIO) snprintf(value, sizeof(value), "%s", working.bgm_dirty ? "replaced (Cross edit)" : "Cross to replace/preview");
             ui_text_box(400, y + 3, 255, 21, 14, ACCENT, value);
@@ -3138,23 +3293,32 @@ static void draw_browser(void)
         ui_text_box(610, 216, 326, 22, 16, GOLD, obj);
         ui_text_box_scroll(610, 244, 326, 96, 15, MUTED, desc, 0);
         unsigned n_icons = 0;
-        uint16_t icons[RB_MAX_ICONS];
-        if (selm) {
-            n_icons = selm->icon_count;
-            for (unsigned i = 0; i < n_icons; ++i) icons[i] = selm->icons[i];
-        } else if (sele) {
+        uint16_t icons[5] = {0};
+        if (sele && sele->enemy_icon_dirty) {
+            n_icons = sele->enemy_icon_count > 5 ? 5 : sele->enemy_icon_count;
+            for (unsigned i = 0; i < n_icons; ++i) icons[i] = sele->enemy_icons[i];
+        } else if (sele && sele->is_clone) {
             const RcMission *base = rc_find(&catalog, sele->donor);
-            if (base) { n_icons = base->icon_count; for (unsigned i = 0; i < n_icons; ++i) icons[i] = base->icons[i]; }
+            if (base) {
+                n_icons = base->icon_count > 5 ? 5 : base->icon_count;
+                for (unsigned i = 0; i < n_icons; ++i) icons[i] = base->icons[i];
+            }
+        } else if (selm) {
+            n_icons = selm->icon_count > 5 ? 5 : selm->icon_count;
+            for (unsigned i = 0; i < n_icons; ++i) icons[i] = selm->icons[i];
         }
         char ehead[64];
-        snprintf(ehead, sizeof(ehead), "Expected enemies (%u icon slots):", n_icons);
+        snprintf(ehead, sizeof(ehead), "Expected enemies (%u Aragami card%s):",
+                 n_icons, n_icons == 1 ? "" : "s");
         ui_text_box(610, 350, 326, 22, 16, ACCENT, ehead);
-        for (unsigned i = 0; i < n_icons && i < 24; ++i) {
-            int x = 610 + (int)(i % 4) * 80, y = 376 + (int)(i / 4) * 26;
-            ui_fill(x, y, 74, 22, PANEL);
-            char chip[32];
-            snprintf(chip, sizeof(chip), "Icon %u", icons[i]);
-            ui_text_box(x + 6, y + 3, 70, 18, 14, GOLD, chip);
+        if (!n_icons) ui_text_box(610, 378, 326, 24, 14, MUTED, "No expected enemy icons");
+        for (unsigned i = 0; i < n_icons && i < 5; ++i) {
+            int x = 610 + (int)i * 64;
+            ui_fill(x - 1, 373, 60, 30, PANEL);
+            ui_icon(icons[i], x, 374, 58, 27);
+            char chip[24];
+            snprintf(chip, sizeof(chip), "#%u", icons[i]);
+            ui_text_box(x, 404, 58, 16, 12, GOLD, chip);
         }
     }
     ui_button(1, 34, 496, 22); ui_text(62, 500, 1.5f, MUTED, "OPEN");
@@ -3380,10 +3544,12 @@ int main(void)
     ui_init();
     rb_game_set_load_progress(loading_overlay_cb, NULL);
     enemy_db_set_progress(loading_overlay_cb, NULL);
-    ui_loading("Loading read-only catalog and map wallpapers...", 0, 1);
+    ui_loading("Loading read-only catalog, maps and enemy icons...", 0, 1);
     picture_loaded = ui_load_maps(DATA_DIR "/maps.vmap");
     controls_ready = ui_load_controls(DATA_DIR "/controls.vbtn");
+    icons_loaded = ui_load_icons(DATA_DIR "/icons.vdb");
     if (!picture_loaded) snprintf(status, sizeof(status), "Map atlas missing: copy data/maps.vmap to " DATA_DIR);
+    else if (!icons_loaded) snprintf(status, sizeof(status), "Enemy icon atlas missing: copy data/icons.vdb to " DATA_DIR);
     bgm_load();
     screen = SCREEN_ORDERS;
     rebuild_visible();
@@ -3397,7 +3563,7 @@ int main(void)
             ui_text_box(40, 120, 880, 40, 26, GOLD, "GE2RB Mission Editor");
             ui_text_box(40, 190, 880, 80, 20, TEXT, status);
             ui_text_box(40, 300, 880, 80, 18, MUTED,
-                        "Copy data/catalog.vcat, maps.vmap, controls.vbtn and resources.vdb to " DATA_DIR);
+                        "Copy data/catalog.vcat, maps.vmap, controls.vbtn, enemies.vdb, icons.vdb and resources.vdb to " DATA_DIR);
             ui_present();
         }
         uint32_t p = poll_pressed();

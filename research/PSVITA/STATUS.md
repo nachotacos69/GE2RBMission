@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.07 continuation session)
+Updated: 2026-12-20 (build 00.09 continuation session)
 
 ## Resume here
 
@@ -299,23 +299,28 @@ Updated: 2026-12-20 (build 00.07 continuation session)
 - Next: on-device/Vita3K smoke test of 00.07 (loading bar, Link Support
   Device, reward/icon editors, build of the saved user project), then commit.
 
-## 2026-12-20 editor build 00.08 — live clone ID allocation and timer references
 
-- Clone allocation now checks the live `mission.kst` bitmap in all three
-  locales after opening the game resource chain. It allocates only vacant
-  IDs in 30000..39999 and reserves the ID in the draft before editor entry;
-  stock rows omitted from the display catalog and other drafts are excluded.
-  KST compilation rejects custom IDs outside that range. Build logs record
-  mission ID -> KST module index -> group-0 module slot -> archive identity.
-- `quest_flow.tr2` start, climax and end elapsed timers now display both ticks
-  and seconds at 30 ticks/sec, including the current seconds value in edit
-  prompts and timer-limit errors.
-- Supplied logs: editor log confirms a successful build but did not report the
-  clone identity in 00.07. The supplied Vita3K log contains no custom mission
-  ID/module archive references and shows stock `god_g001_Demo` loading; this
-  does not establish that Vita3K was running the just-built rePatch output.
-  Build 00.08 adds an explicit clone mapping log line to make the next run
-  traceable and verifies the index against the live locale KSTs.
-- Verified: `make vita` (VPK 00.08), format checks against the current
-  956-row live input (955 stock + existing custom ID 30000), host build and
-  host output validation, including rejection of clone ID 29999.
+## 2026-12-20 editor build 00.09 — post-stock clone identity, real Aragami icons, timer seconds
+
+- Clone allocation now uses the real Mission Order/identity layout: editor
+  clones migrate from old 30xxx holes to post-stock IDs (`31299+`), KST bitmap
+  max/pages are rebuilt for IDs above the old max, each clone gets a unique
+  Mission Order key at row `+0xe2` (`1604+` clone ordinal) and unique clear
+  flag at `+0x16` (`803+` clone ordinal). `catalog.vcat` now reads order from
+  `+0xe2`; `mission.kst` row `+0x11c` is documented as the support-NPC class
+  array, not enemy icons.
+- Project format 06 stores the expected-enemy Aragami card list (`+0xf8`
+  count 1..5 + `+0xf9` frame bytes); formats 02–05 migrate automatically.
+  Legacy 05 `+0x11c` mislabelled edits are dropped on migration. Saves write
+  `GE2RBD06`, preserving the old 42756-byte record layout for 05 parsing.
+- Real enemy icons: `AvatarCard_Aragami.gxt` decoded to `data/icons.vdb`
+  (97 96x44 cards, frame 96 = UNKNOWN placeholder) and loaded as an RGBA
+  texture atlas. Mission browser shows real Aragami cards; the icon editor
+  has add/remove list controls plus a 97-card visual preview picker.
+- Tick-based `quest_flow` elapse timers (columns 0/4/7) display ticks plus
+  seconds at 30 ticks/sec in the row editor and validation messages.
+- Verified: host build + `tests/host_validate.py` on pristine 5 MiB input
+  patch and on the already-patched 16 MiB tree (stale `30000` clone stripped;
+  new clone `31299` gets order `1604`, clear `803`, module index `722`), plus
+  `tests/test_ge2rb_formats.py` and `make vita` (VPK/data 00.09 published to
+  `/storage/emulated/0/GEB_TOOLS/GE2RBMission`).

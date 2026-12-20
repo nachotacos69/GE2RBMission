@@ -2967,6 +2967,18 @@ bool rb_game_mission_icons(RbGame *g, uint16_t mission_id, uint16_t *count,
     return true;
 }
 
+bool rb_game_mission_enemy_icons(RbGame *g, uint16_t mission_id, uint8_t *count,
+                                 uint8_t icons[5], char *error, size_t error_cap)
+{
+    uint8_t row[312];
+    if (!mission_row_copy(g, mission_id, row, error, error_cap)) return false;
+    unsigned n = row[0xf8];
+    if (n > 5) n = 5;
+    if (count) *count = (uint8_t)n;
+    for (unsigned i = 0; i < 5; ++i) icons[i] = (i < n && row[0xf9 + i] <= 96) ? row[0xf9 + i] : 0;
+    return true;
+}
+
 static int article_cmp(const void *a, const void *b)
 {
     const RbArticle *x = a, *y = b;
@@ -3379,7 +3391,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
     bool kst_changed = false;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (edits[i].is_clone || edits[i].kst_dirty || edits[i].lsd_dirty ||
-            edits[i].reward_dirty || edits[i].icon_dirty) kst_changed = true;
+            edits[i].reward_dirty || edits[i].icon_dirty || edits[i].enemy_icon_dirty) kst_changed = true;
     }
     if (!kst_changed && !edit_count) {
         snprintf(message, message_cap, "No saved changes to build.");
@@ -3563,11 +3575,6 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         clones[clone_count].slot = unused[best].slot;
         clones[clone_count].table_index = (uint16_t)(orig_module_count + clone_count);
         clone_refs[ei] = clones[clone_count].table_index;
-        log_write("Clone index reserved: mission=%u donor=%u kst_module_index=%u module_slot=%u archive=%s",
-                  (unsigned)edits[ei].id, (unsigned)donor_id,
-                  (unsigned)clones[clone_count].table_index,
-                  (unsigned)clones[clone_count].slot,
-                  clones[clone_count].new_ident);
         unused[best] = unused[--unused_count];
         ++clone_count;
     }
@@ -3972,7 +3979,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
 
     if (kst_changed) ++progress_done;
 
-    /* 2a. Build isolated custom module archives for clones with new identifiers. */    if (kst_changed) ++progress_done;
+    if (kst_changed) ++progress_done;
 
     /* 2a. Build isolated custom module archives for clones with new identifiers. */
     for (unsigned ci = 0; ci < clone_count; ++ci) {

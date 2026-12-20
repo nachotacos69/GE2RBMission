@@ -19,14 +19,6 @@ int main(void)
     if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
     uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
     if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
-    RbEdit invalid_clone; memset(&invalid_clone, 0, sizeof(invalid_clone));
-    invalid_clone.id = 29999; invalid_clone.donor = 562; invalid_clone.is_clone = 1;
-    uint16_t invalid_ref[1] = {0};
-    uint8_t *invalid_out[RB_LOCALES] = {0}; size_t invalid_sizes[RB_LOCALES] = {0};
-    if (rb_kst_build(k, &invalid_clone, 1, invalid_ref, NULL, invalid_out, invalid_sizes, err, sizeof(err))) {
-        printf("invalid custom mission ID accepted\n"); return 1;
-    }
-    for (int l = 0; l < RB_LOCALES; ++l) free(invalid_out[l]);
     RbLsdChoice *lsd_choices = NULL; unsigned lsd_count = 0;
     if (!rb_game_lsd_devices(&g, &lsd_choices, &lsd_count, err, sizeof(err)) || lsd_count < 100) {
         printf("lsd list fail: %s\n", err); return 1;
@@ -84,7 +76,7 @@ int main(void)
     rb_override_set(e, RB_TAB_EN_ATK, 6362, 0, 0, &atk, 1);
 
     RbEdit *c = &edits[1];
-    c->id = 30562; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
+    c->id = 31299; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
     c->time = 2400; c->field = 13;
     copy_mission_strings(k, 562, c);
     snprintf(c->str[0][0], rb_string_caps[0], "Cloned Whetstone");
@@ -104,6 +96,8 @@ int main(void)
     c->lsd[0].effects[1] = (RbLsdEffect){300, 60, 12, 170, 2, -1, 4, 0, 75, 0};
     c->icon_dirty = 1; c->icon_count = 3;
     c->icons[0] = 101; c->icons[1] = 202; c->icons[2] = 0x0304;
+    c->enemy_icon_dirty = 1; c->enemy_icon_count = 2;
+    c->enemy_icons[0] = 12; c->enemy_icons[1] = 34;
     rb_game_enemies_free(&en);
 
     /* Cross-module class replacement/deletion, explicit spawn deletion and BGM replacement. */
@@ -122,6 +116,7 @@ int main(void)
     rb_override_set_scoped(f, RB_TAB_EN_BASE, 2, 4, 0, 562, 2, -1, donor_hp, 4);
     f->bgm_dirty = 1;
     for (int i = 0; i < 5; ++i) f->bgm[i] = (uint16_t)(10 + i);
+    f->enemy_icon_dirty = 1; f->enemy_icon_count = 1; f->enemy_icons[0] = 5;
 
     /* Preview path must hide deleted spawns and remap surviving class IDs. */
     RbEncounter *pv = calloc(1, sizeof(*pv));

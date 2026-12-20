@@ -573,8 +573,24 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     int raw_n = collect_ids(&orig[0], raw_ids, 1024), n = 0;
     for (int i = 0; i < raw_n; ++i)
         if (!kst_row_is_custom_clone(&orig[0], raw_ids[i])) ids[n++] = raw_ids[i];
-    uint32_t old_max = orig[0].max_id, old_pages = orig[0].pages;
-    int new_n = n;
+    if (n <= 0) { snprintf(error, error_cap, "Empty stock mission KST"); return false; }
+    /* Mission Order's sort key (+0xe2) and the save-data clear flag (+0x16)
+     * are unique per mission.  New clones are placed after the last stock
+     * mission index instead of duplicating their donor's keys. */
+    uint32_t max_order = 0, max_clear = 0;
+    for (int i = 0; i < n; ++i) {
+        const uint8_t *row = NULL;
+        if (!rb_kst_row(&orig[0], ids[i], &row, NULL)) continue;
+        uint32_t o = rd16(row + 0xe2), c = rd16(row + 0x16);
+        if (o > max_order) max_order = o;
+        if (c > max_clear) max_clear = c;
+    }
+    uint16_t clone_order[RB_MAX_EDITS], clone_clear[RB_MAX_EDITS];
+    memset(clone_order, 0, sizeof(clone_order));
+    memset(clone_clear, 0, sizeof(clone_clear));
+    typedef struct { uint16_t id; int edit; } CloneId;
+    CloneId clone_ids[RB_MAX_EDITS];
+    int clone_n = 0;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (!edits[i].is_clone) continue;
         if (edits[i].id < 30000 || edits[i].id > 39999) {
@@ -583,32 +599,51 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
         }
         bool exists = false;
         for (int k = 0; k < n; ++k) if (ids[k] == edits[i].id) exists = true;
+        for (int k = 0; k < clone_n; ++k) if (clone_ids[k].id == edits[i].id) exists = true;
         if (exists) { snprintf(error, error_cap, "Clone ID %u already exists", edits[i].id); return false; }
-        if (new_n >= 1024 || edits[i].id > old_max) {
-            snprintf(error, error_cap, "Clone ID %u outside current KST bitmap", edits[i].id); return false;
-        }
-        ids[new_n++] = edits[i].id;
+        clone_ids[clone_n].id = edits[i].id;
+        clone_ids[clone_n].edit = (int)i;
+        ++clone_n;
     }
-    qsort(ids, (size_t)new_n, sizeof(uint16_t), cmp_u16);
-    if (old_pages != 1 + old_max / 256) { snprintf(error, error_cap, "KST bitmap mismatch"); return false; }
+    /* Assign order/clear flag in ascending clone ID order. */
+    for (int a = 0; a < clone_n; ++a)
+        for (int b = a + 1; b < clone_n; ++b)
+            if (clone_ids[b].id < clone_ids[a].id) { CloneId tmp = clone_ids[a]; clone_ids[a] = clone_ids[b]; clone_ids[b] = tmp; }
+    for (int k = 0; k < clone_n; ++k) {
+        if (max_order >= 65534 || max_clear >= 65534) {
+            snprintf(error, error_cap, "No mission order/clear flag values remain"); return false;
+        }
+        int ei = clone_ids[k].edit;
+        clone_order[ei] = (uint16_t)(max_order + 1 + (uint32_t)k);
+        clone_clear[ei] = (uint16_t)(max_clear + 1 + (uint32_t)k);
+        ids[n++] = clone_ids[k].id;
+    }
+    qsort(ids, (size_t)n, sizeof(uint16_t), cmp_u16);
+    uint32_t new_max = ids[n - 1];
+    if (new_max > 65535) { snprintf(error, error_cap, "Mission KST ID exceeds 16-bit range"); return false; }
+    uint32_t new_pages = 1 + new_max / 256;
+    if (new_pages > 256) { snprintf(error, error_cap, "Mission KST bitmap too large"); return false; }
     for (int lang = 0; lang < RB_LOCALES; ++lang) {
         const RbKst *src = &orig[lang];
-        if (src->stride != 312 || src->pages != old_pages) { snprintf(error, error_cap, "Locale KST layout differs"); return false; }
+        if (src->stride != 312) { snprintf(error, error_cap, "Locale KST layout differs"); return false; }
+        const uint32_t new_rows_off = src->bm_off + 8u + new_pages * 36u;
+        const size_t rows_bytes = (size_t)n * 312;
         Buf b = {0};
-        size_t initial = src->size + (size_t)new_n * 312 + (size_t)edit_count * 9000 + 131072;
-        b.data = malloc(initial); if (!b.data) { snprintf(error, error_cap, "Out of memory"); goto fail; }
-        b.cap = initial; b.size = src->rows_off;
-        memcpy(b.data, src->data, src->rows_off);
-        wr32(b.data + 12, (uint32_t)new_n);
-        /* Rebuild the bitmap pages in place. */
+        size_t initial = (size_t)new_rows_off + rows_bytes + (size_t)edit_count * 9000 + 131072;
+        b.data = calloc(1, initial); if (!b.data) { snprintf(error, error_cap, "Out of memory"); goto fail; }
+        b.cap = initial; b.size = new_rows_off;
+        /* Preserve the 24-byte kst1 header, then rebuild the bitmap directory. */
+        memcpy(b.data, src->data, src->bm_off);
+        wr32(b.data + 12, (uint32_t)n);
+        wr32(b.data + 20, new_rows_off);
         uint8_t *bm = b.data + src->bm_off;
-        wr32(bm, old_pages); wr32(bm + 4, old_max);
-        memset(bm + 8, 0, old_pages * 36);
+        wr32(bm, new_pages); wr32(bm + 4, new_max);
+        memset(bm + 8, 0, (size_t)new_pages * 36);
         int cursor = 0;
-        for (uint32_t page = 0; page < old_pages; ++page) {
+        for (uint32_t page = 0; page < new_pages; ++page) {
             uint8_t *pg = bm + 8 + page * 36;
             wr32(pg, (uint32_t)cursor);
-            while (cursor < new_n && (ids[cursor] >> 8) == page) {
+            while (cursor < n && (ids[cursor] >> 8) == page) {
                 uint32_t id = ids[cursor++];
                 uint32_t within = id & 255;
                 uint32_t word = within >> 5, bitpos = 31 - (within & 31);
@@ -616,25 +651,18 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 wr32(pg + 4 + word * 4, m);
             }
         }
+        if (cursor != n) { free(b.data); snprintf(error, error_cap, "KST bitmap page overflow"); goto fail; }
         /* Reserve rows before writing pool variables. */
-        size_t rows_bytes = (size_t)new_n * 312;
         if (!buf_reserve(&b, rows_bytes)) { free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail; }
-        b.size = src->rows_off + rows_bytes;
-        uint8_t *rows = b.data + src->rows_off;
+        b.size = new_rows_off + rows_bytes;
         size_t pool_off = b.size;
-        for (int i = 0; i < new_n && error; ++i) {
+        for (int i = 0; i < n && error; ++i) {
             uint16_t id = ids[i];
             const RbEdit *ed = find_edit(edits, edit_count, id);
             int edit_index = ed ? (int)(ed - edits) : -1;
             const uint8_t *src_row = NULL;
             uint16_t source_id = id;
             if (ed && ed->is_clone) {
-                /* Always rebuild a clone from its declared donor row.  If the
-                 * active input already contains an older clone with this ID
-                 * (for example from a previous rePatch build or a deleted
-                 * draft that was recreated from another mission), copying the
-                 * existing clone row would carry over its icons, rewards and
-                 * donor metadata. */
                 source_id = ed->donor;
                 if (!ed->donor || !rb_kst_row(src, source_id, &src_row, NULL)) {
                     snprintf(error, error_cap, "Missing clone donor %u", ed->donor);
@@ -653,25 +681,21 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                     free(b.data); goto fail;
                 }
                 wr16(row + 0xe0, clone_module_refs[edit_index]);
+                wr16(row + 0x16, clone_clear[edit_index]);
+                wr16(row + 0xe2, clone_order[edit_index]);
             }
             if (ed && ed->meta_dirty) {
                 uint16_t orig_cat = rd16(src_row + 0xf0);
                 uint8_t orig_rank = src_row[6];
                 wr16(row + 2, ed->time);
                 row[4] = ed->type; row[5] = ed->variant; row[6] = ed->rank; row[7] = ed->field;
-                /* reserved[0] carries the catalog category/rank.  Keep Mission
-                 * Order category in sync when the user changes difficulty rank,
-                 * while leaving hidden continuation categories (241..254) alone. */
                 if (ed->reserved[0] && ed->reserved[0] <= 15 &&
                     orig_cat == ed->reserved[0] && ed->rank != orig_rank)
                     wr16(row + 0xf0, ed->rank);
             }
             if (ed && ed->is_clone) {
-                /* Custom missions live in mission type 2 ("Extras") under the
-                 * unused category slot 7 (label source_code_text 1096,
-                 * patched to "Custom Missions"). Remove donor identity/junk:
-                 * prerequisites, donor story/event flags, continuation chains
-                 * and event flags are cleared so the clone is its own mission. */
+                /* Fresh custom mission identity: no donor prerequisites, event
+                 * flags, continuation chain, clear flag or Mission Order key. */
                 row[4] = 2;
                 row[5] = 4;
                 row[7] = ed->field;
@@ -679,10 +703,17 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 wr16(row + 0x0a, 0);
                 memset(row + 0x0c, 0, 10);
                 memset(row + 0xbc, 0, 0xdf - 0xbc + 1);
-                row[0xe9] = 0;
-                row[0xea] = 0;
+                row[0xe7] = 0; row[0xe9] = 0; row[0xea] = 0; row[0xeb] = 0;
                 memset(row + 0x102, 0, 0x115 - 0x102 + 1);
                 wr16(row + 0xf0, 7);
+            }
+            if (ed && ed->enemy_icon_dirty) {
+                unsigned ic = ed->enemy_icon_count;
+                if (ic > 5) ic = 5;
+                row[0xf8] = (uint8_t)ic;
+                memset(row + 0xf9, 0, 5);
+                for (unsigned ii = 0; ii < ic; ++ii)
+                    row[0xf9 + ii] = ed->enemy_icons[ii] <= 96 ? ed->enemy_icons[ii] : 0;
             }
             if (lsd_device_overrides && edit_index >= 0) {
                 uint16_t d0 = lsd_device_overrides[edit_index * 2];
@@ -742,11 +773,8 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 wr32(row + var_offsets[vi], ptr);
                 pool_off = b.size;
             }
-            memcpy(b.data + src->rows_off + (size_t)i * 312, row, 312);
+            memcpy(b.data + new_rows_off + (size_t)i * 312, row, 312);
         }
-        (void)rows;
-        (void)pool_off;
-        /* Note: rows area may have moved if buffer reallocated; refresh pointers. */
         out[lang] = b.data; out_size[lang] = b.size;
     }
     return true;

@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.08` is a standalone PS Vita homebrew editor for the North American
+Build `00.09` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.08.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.09.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -17,6 +17,7 @@ data/maps.vmap             -> ux0:data/GE2RBMission/maps.vmap
 data/resources.vdb         -> ux0:data/GE2RBMission/resources.vdb
 data/enemies.vdb           -> ux0:data/GE2RBMission/enemies.vdb
 data/controls.vbtn         -> ux0:data/GE2RBMission/controls.vbtn
+data/icons.vdb             -> ux0:data/GE2RBMission/icons.vdb
 data/missionorder.self     -> ux0:data/GE2RBMission/missionorder.self
 data/self_auth.bin         -> ux0:data/GE2RBMission/self_auth.bin
 ```
@@ -33,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.08)
+### Mission Order browser (v00.09)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -47,18 +48,13 @@ The browser follows the in-game Mission Order hierarchy:
    All ranks are shown so missing/empty ranks remain visible and dimmed.
 3. **Mission list** — Up/Down selects a mission; the right panel shows exactly
    one properly cropped 384x96 map banner, localized title/field/objective,
-   briefing preview and expected enemy icon slots.
+   briefing preview and expected enemy Aragami card icons.
    **Cross** opens the editor, **Triangle** creates a custom clone (or deletes
    the selected clone draft), **Square** opens the 3-language briefing,
    **Select/Start** builds all saved drafts, **Circle** goes back.
 
 Clone rows are type 2/category 7 (`Custom Missions`) so the same clones appear
 under **Extras > Custom Missions** in-game and under **Custom** in the editor.
-Clone IDs are allocated from the live three-locale `mission.kst` bitmap in
-the supported 30000–39999 range. Existing stock rows, hidden catalog rows and
-other saved drafts are treated as occupied; the editor reserves the selected
-vacant ID before opening the new clone draft. The build log records the final
-mission ID, KST module index, module slot and archive identifier.
 
 ### Mission editor
 
@@ -104,9 +100,14 @@ mission ID, KST module index, module slot and archive identifier.
   in `mission.kst` (`+0x1c` article IDs, `+0x5c` weights, `+0x7c` quantities,
   `+0x9c` extra bytes, with the count byte at `+0xe8` recalculated on build)
   with article names from `article_nodbg.kst` and manual/sentinel IDs. The
-  expected enemy icon array at `+0x11c` is also editable (add/remove/edit low
-  and high bytes). Clones always rebuild from their declared donor row so
-  old clone icons/rewards never leak into a new clone.
+  expected-enemy card list at row `+0xf8` (count 1..5) and `+0xf9` (frame
+  bytes) is edited as a list with add/remove controls and a visual preview
+  picker. All 97 Aragami cards (frames 0..96, 96 = the stock UNKNOWN
+  placeholder) are extracted from `AvatarCard_Aragami.gxt` into
+  `data/icons.vdb`; the mission browser and picker display those real game
+  textures. `+0x11c` is the support-NPC class array rather than enemy icons.
+  Clones always rebuild from their declared donor row so old clone data never
+  leaks into a new clone.
 - **Link Support Devices**: two mission slots (`mission.kst` row `+0xec` and
   `+0xee`) can be set to none, any stock device article from
   `article_nodbg.kst`, or a custom device. A custom device edits seven attack
@@ -116,11 +117,7 @@ mission ID, KST module index, module slot and archive identifier.
   private `lsd.tr2` rows, extends `article_nodbg.kst` and `lsd_str.tr2` in all
   three locales, updates both Result and Base `lsd.tr2` copies, and updates the
   mission KST row.
-- **Spawns (`quest_flow.tr2`)**: the `start_elapse_time`,
-  `climax_elapse_time`, and `end_elapse_time` fields show raw ticks and a
-  seconds reference at 30 ticks per second (for example `90 ticks (3.00 s)`).
-  The edit prompt shows the current seconds value and accepts ticks; validation
-  reports the equivalent mission timer in seconds. Browse rows, **Cross** edits fields with
+- **Spawns (`quest_flow.tr2`)**: browse rows, **Cross** edits fields with
   legal choice lists for conditions/states/booleans, an MS_ model-ordered
   spawn-class picker and a `geometry_volume.gmvl` volume picker; timer fields
   are checked against the mission timer. **Triangle** deletes the selected
@@ -138,13 +135,20 @@ mission ID, KST module index, module slot and archive identifier.
   looped tracks call `sceAtracSetLoopNum(..., INFINITE)`, avoiding the
   previous `0x80630017` errors for non-looping tracks.
 - Mission editor **Start** saves the draft to
-  `ux0:data/GE2RBMission/project.bin` format 05 (older format 02/03/04
-  projects migrate automatically on load). Format 05 adds per-draft reward
-  arrays and enemy icon arrays alongside format 04's expanded class ops
-  (12 slots) and per-mission Link Support Device slots/custom device data.
+  `ux0:data/GE2RBMission/project.bin` format 06 (formats 02/03/04/05 migrate
+  automatically on load). Format 06 adds the expected-enemy Aragami card list
+  alongside format 05's reward arrays, format 04's expanded class ops (12
+  slots) and per-mission Link Support Device slots/custom device data; the
+  mislabelled legacy `+0x11c` edit is dropped during 05->06 migration.
   Saves keep `project.bin.prev` and storage keeps `project.bin.first`; the
   loader recovers complete drafts from truncated or older-format files
   instead of discarding the project.
+- Clone allocation: old clone drafts in vacant 30xxx holes (such as `30000`)
+  migrate on load to post-stock IDs (`31299+`). `rb_kst_build` updates the
+  KST bitmap maximum and extends pages if needed, and assigns every clone a
+  unique Mission Order key at `+0xe2` (`1604+` clone ordinal; the catalog now
+  reads ordering from `+0xe2`, not the clear flag) and a unique save clear
+  flag at `+0x16` (`803+` clone ordinal).
 
 ### Build and repack
 
@@ -173,7 +177,7 @@ mission ID, KST module index, module slot and archive identifier.
   `FieldID_tbl`, and discards stale clone rows/module-table entries left by a
   previous build in the active input tree.
 - Custom clones use isolated donor-copied modules named
-  `<clone ID>_<field>_CustomNN` (for example `30562_Park_Custom01.res`),
+  `<clone ID>_<field>_CustomNN` (for example `31299_Park_Custom01.res`),
   linked through free `god_game.res` group-0 slots and appended
   `MissionModuleID_tbl` entries. The donor identifier is rewritten in place
   in the module directory and embedded TR2 labels. Clone modules also get
@@ -185,7 +189,9 @@ mission ID, KST module index, module slot and archive identifier.
 - Map preview UVs now use exact 384x96 tile pixel fractions on the
   2048x1024 `Base_Mission_Wallpaper.gxt` atlas (one banner per mission,
   mapped with the decompiled `get_mission_graph_index` switch).
-- Expected enemy icon slots come from mission KST row `+0x11c`.
+- Expected enemy icon slots come from mission KST row `+0xf8` (count) and
+  `+0xf9..+0xfd` (Aragami card frames), displayed with the real `icons.vdb`
+  atlas.
 - v00.04 and earlier crash fixes remain: heap-allocated encounter/enemy
   parsers, 1 MiB main-thread stack, safe `copy_stream`, correct clone donor
   lookup, and Result module KST synchronization.
@@ -213,7 +219,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.08.vpk`, `data/*` (including `missionorder.self` and
+`GE2RBMission-00.09.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
@@ -230,8 +236,9 @@ make patches
 - Link Support Device custom rows are appended with IDs above the stock 202
   `lsd.tr2` rows and use free stock article IDs below the current KST maximum;
   device descriptions use a fixed "Custom Link Support Device." string.
-- Enemy icon IDs are displayed as slots; the dedicated enemy icon texture atlas
-  was not located in the current PCSE00789 resource set.
+- Expected enemy icons use the 97 `AvatarCard_Aragami.gxt` cards; frame 96
+  is the stock UNKNOWN placeholder and should be replaced with a real Aragami
+  card for custom missions.
 - Survival continuation chain editing is not exposed; clone rows clear donor
   continuation fields rather than creating chains.
 - Physical Vita gameplay of compiled rePatch output remains unverified; host

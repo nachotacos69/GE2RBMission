@@ -12,7 +12,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "GE2RB Mission Editor")
 set(VITA_TITLEID "G2RB00001")
-set(VITA_VERSION "00.08")
+set(VITA_VERSION "00.09")
 set(GE2RB_VITA_PACKAGE_DIR "/storage/emulated/0/GEB_TOOLS/GE2RBMission" CACHE PATH "Output directory")
 set(GE2RB_INPUT_ROOT "/storage/emulated/0/Vita3K/ux0/app/PCSE00789" CACHE PATH "Read-only PCSE00789 tree")
 get_filename_component(GE2RB_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -62,6 +62,7 @@ add_custom_target(ge2rb_vita-package ALL
           "${CMAKE_BINARY_DIR}/data/resources.vdb"
           "${CMAKE_BINARY_DIR}/data/enemies.vdb"
           "${CMAKE_BINARY_DIR}/data/controls.vbtn"
+          "${CMAKE_BINARY_DIR}/data/icons.vdb"
           "${GE2RB_VITA_PACKAGE_DIR}/data/"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/../../README.md"
           "${GE2RB_VITA_PACKAGE_DIR}/README.md"

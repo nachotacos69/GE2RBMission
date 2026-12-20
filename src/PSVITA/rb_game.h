@@ -107,6 +107,8 @@ bool rb_game_mission_rewards(RbGame *game, uint16_t mission_id, uint16_t ids[32]
                              char *error, size_t error_cap);
 bool rb_game_mission_icons(RbGame *game, uint16_t mission_id, uint16_t *count,
                            uint16_t icons[RB_MAX_ICONS], char *error, size_t error_cap);
+bool rb_game_mission_enemy_icons(RbGame *game, uint16_t mission_id, uint8_t *count,
+                                 uint8_t icons[5], char *error, size_t error_cap);
 void rb_game_encounter_apply_scope(RbEncounter *enc, const RbEdit *edit,
                                    uint16_t donor_mission, uint16_t donor_class);
 

@@ -97,10 +97,14 @@ typedef struct {
     uint8_t reward_weight[32];
     uint8_t reward_qty[32];
     uint8_t reward_extra[32];
-    uint8_t icon_dirty;      /* apply mission expected-enemy icon list below */
+    uint8_t icon_dirty;      /* legacy support-NPC array at mission.kst +0x11c */
     uint8_t icon_count;
     uint8_t icon_pad[2];
     uint16_t icons[RB_MAX_ICONS];
+    uint8_t enemy_icon_dirty;/* apply Aragami icon list at mission.kst +0xf8 */
+    uint8_t enemy_icon_count;/* 1..5 selected icon frames */
+    uint8_t enemy_icon_pad[2];
+    uint8_t enemy_icons[5];  /* AvatarCard_Aragami frames 0..96 */
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)

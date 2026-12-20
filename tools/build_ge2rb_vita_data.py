@@ -6,6 +6,7 @@ Only bounded reads are performed against the installed PCSE00789 tree. Outputs:
   maps.vmap      - 30 linear 384x96 P8 wallpapers + field->picture map
   resources.vdb  - 307 external nus3bank BGM entries + 49 mission_bgm sets
   controls.vbtn  - six Trg_ button textures
+  icons.vdb      - 97 Aragami mission-info cards (96x44) from AvatarCard_Aragami.gxt
   game-font.pgf  - game PGF when present
 """
 import argparse
@@ -72,11 +73,13 @@ def build_catalog(game, output):
     for ident in ids:
         row0 = tables[0].rows[ident]
         time = int.from_bytes(row0[2:4], 'little')
-        order = int.from_bytes(row0[0x16:0x18], 'little')
+        # Mission Order sort/order index lives at mission.kst +0xe2.
+        order = int.from_bytes(row0[0xe2:0xe4], 'little')
         typ, variant, rank, field = row0[4], row0[5], row0[6], row0[7]
-        icons_raw = tables[0].variable(row0, 0x11c, 2, 4096)
-        n_icons = min(64, len(icons_raw) // 2)
-        icons = list(struct.unpack(f'<{n_icons}H', icons_raw[:n_icons * 2])) if n_icons else []
+        # Expected-enemy cards are the 1..5 byte frame indices at +0xf9;
+        # frame 96 in AvatarCard_Aragami.gxt is the stock UNKNOWN placeholder.
+        n_icons = min(5, row0[0xf8])
+        icons = list(row0[0xf9:0xf9 + n_icons])
         icons += [0] * (64 - n_icons)
         picture = FIELD_PICTURES[field] if field < len(FIELD_PICTURES) else -1
         raw_category = int.from_bytes(row0[0xf0:0xf2], 'little')
@@ -339,6 +342,53 @@ def build_enemies(game, output):
     print(f'enemies.vdb: {len(payload)//180} enemy classes from {len(prefix_mission)} modules -> {output}')
 
 
+
+def build_enemy_icons(game, output):
+    """Extract the 97 stock Aragami icon cards used by Mission Order info."""
+    res = game.base
+    entry = next(e for e in res.entries[0][2] if e.label == 'AvatarCard_Aragami.gxt')
+    raw = res.read_entry(entry)
+    magic, version, count, start, size, p5, p6, p7 = struct.unpack_from('<8I', raw, 0)
+    if magic != 0x545847 or version != 0x10000003 or count != 97 or p5 != 1 or p6 != 87:
+        raise ValueError('unsupported AvatarCard_Aragami.gxt layout')
+    tw, th = 96, 44
+    cols = 10
+    rows = (count + cols - 1) // cols
+    aw, ah = 1024, 512
+    palette_base = len(raw) - p6 * 1024
+    atlas = bytearray(aw * ah * 4)
+    for i in range(count):
+        at, length, pal_idx, flags, layout, fmt, dims, mip = struct.unpack_from('<8I', raw, 32 + i * 32)
+        if (dims & 0xffff, dims >> 16) != (tw, th) or pal_idx >= p6 or at < start or at + length > palette_base:
+            raise ValueError(f'unsupported Aragami icon {i}')
+        pal = raw[palette_base + pal_idx * 1024:palette_base + (pal_idx + 1) * 1024]
+        pixels = raw[at:at + length]
+        cx, cy = (i % cols) * tw, (i // cols) * th
+        if length == tw * th:
+            for y in range(th):
+                for x in range(tw):
+                    v = pixels[y * tw + x]
+                    b, g, r, a = pal[v * 4:v * 4 + 4]
+                    pos = ((cy + y) * aw + cx + x) * 4
+                    atlas[pos:pos + 4] = bytes((r, g, b, a))
+        elif length == tw * th // 2:
+            for y in range(th):
+                for x in range(tw):
+                    b0 = pixels[(y * tw + x) // 2]
+                    v = (b0 & 15) if (x & 1) == 0 else (b0 >> 4)
+                    b, g, r, a = pal[v * 4:v * 4 + 4]
+                    pos = ((cy + y) * aw + cx + x) * 4
+                    atlas[pos:pos + 4] = bytes((r, g, b, a))
+        else:
+            raise ValueError(f'unsupported Aragami icon size {length} for {i}')
+    payload = bytes(atlas)
+    header = struct.pack('<8s8I', b'GE2ICN01', 1, count, tw, th, cols, aw, ah, fnv(payload))
+    content = header + payload
+    if not output.exists() or output.read_bytes() != content:
+        output.write_bytes(content)
+    print(f'icons.vdb: {count} Aragami cards {tw}x{th} in {aw}x{ah} atlas -> {output}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input-root', type=Path, default=Path('/storage/emulated/0/Vita3K/ux0/app/PCSE00789'))
@@ -352,6 +402,7 @@ def main():
         build_controls(game, out / 'controls.vbtn')
         build_audio(game, out / 'resources.vdb')
         build_enemies(game, out / 'enemies.vdb')
+        build_enemy_icons(game, out / 'icons.vdb')
         build_pgf(game, out / 'game-font.pgf')
 
 

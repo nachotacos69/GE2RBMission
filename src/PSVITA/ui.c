@@ -34,6 +34,8 @@ static unsigned vertex_count, run_count;
 static UiStats stats;
 static GLuint map_atlas;
 static GLuint control_atlas;
+static GLuint icon_atlas;
+static unsigned icon_count, icon_frame_w, icon_frame_h, icon_cols, icon_atlas_w, icon_atlas_h;
 static int map_pictures[72];
 static char map_names[72][88];
 
@@ -104,6 +106,7 @@ void ui_shutdown(void)
     if (atlas) glDeleteTextures(1, &atlas);
     if (map_atlas) glDeleteTextures(1, &map_atlas);
     if (control_atlas) glDeleteTextures(1, &control_atlas);
+    if (icon_atlas) glDeleteTextures(1, &icon_atlas);
     if (latin) scePvfClose(latin);
     if (japanese) scePvfClose(japanese);
     if (font_library) scePvfDoneLib(font_library);
@@ -272,6 +275,49 @@ int ui_load_controls(const char *path)
     return ok;
 }
 
+int ui_load_icons(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) { log_write("Enemy icon atlas unavailable: %s", path); return 0; }
+    uint8_t header[40];
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) || memcmp(header, "GE2ICN01", 8)) {
+        fclose(file); log_write("Invalid GE2RB enemy icon atlas header"); return 0;
+    }
+    unsigned version = little32(header + 8), count = little32(header + 12);
+    unsigned tw = little32(header + 16), th = little32(header + 20);
+    unsigned cols = little32(header + 24), aw = little32(header + 28), ah = little32(header + 32);
+    if (version != 1 || !count || count > 255 || tw != 96 || th != 44 || !cols ||
+        aw > 2048 || ah > 2048 || (uint64_t)aw * ah > 4 * 1024 * 1024) {
+        fclose(file); log_write("Unsupported GE2RB enemy icon atlas geometry"); return 0;
+    }
+    size_t payload = (size_t)aw * ah * 4;
+    uint8_t *data = malloc(payload);
+    int ok = data && fread(data, 1, payload, file) == payload && fgetc(file) == EOF;
+    fclose(file);
+    if (ok) {
+        uint32_t sum = 2166136261u;
+        for (size_t i = 0; i < payload; ++i) sum = (sum ^ data[i]) * 16777619u;
+        ok = sum == little32(header + 36);
+    }
+    if (ok) {
+        glGenTextures(1, &icon_atlas);
+        glBindTexture(GL_TEXTURE_2D, icon_atlas);
+        texture_parameters();
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)aw, (GLsizei)ah, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, data);
+        ok = glGetError() == GL_NO_ERROR;
+        if (!ok) { glDeleteTextures(1, &icon_atlas); icon_atlas = 0; }
+        else {
+            icon_count = count; icon_frame_w = tw; icon_frame_h = th;
+            icon_cols = cols; icon_atlas_w = aw; icon_atlas_h = ah;
+        }
+    }
+    free(data);
+    log_write("Enemy icon atlas %s: %s (%u Aragami cards)", ok ? "loaded" : "rejected", path,
+              ok ? icon_count : 0u);
+    return ok;
+}
+
 void ui_button(unsigned button, int x, int y, int size)
 {
     if (!control_atlas || button >= 6) return;
@@ -334,6 +380,22 @@ void ui_map(unsigned field, int x, int y, int width)
     } else {
         ui_fill(x, y, width, width / 4.0f, 0xff2f1f15);
         ui_text(x + 8, y + 8, 2, 0xffbba392, "Map preview unavailable");
+    }
+}
+
+int ui_icons_ready(void) { return icon_atlas != 0; }
+
+void ui_icon(unsigned frame, int x, int y, int width, int height)
+{
+    if (icon_atlas && frame < icon_count) {
+        float u = (float)(frame % icon_cols) * icon_frame_w / icon_atlas_w;
+        float v = (float)(frame / icon_cols) * icon_frame_h / icon_atlas_h;
+        float uw = (float)icon_frame_w / icon_atlas_w;
+        float vh = (float)icon_frame_h / icon_atlas_h;
+        quad(icon_atlas, (float)x, (float)y, (float)width, (float)height, u, v, uw, vh, 0xffffffff);
+    } else {
+        ui_fill((float)x, (float)y, (float)width, (float)height, 0xff2f1f15);
+        ui_text((float)x + 4, (float)y + height * 0.25f, 1.0f, 0xffbba392, "NO ICON");
     }
 }
 
