@@ -561,3 +561,35 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   bloat (module 3.53 MB rather than 6.70 MB).
 - Verified host build/validation (all clones now `21313..21315`), format
   tests, and user-project rebuild inspection. `make` publishes 00.16.
+
+## 2026-12-21 editor build 00.17 — Pres inline table repack (mission-start crash)
+
+- Root cause of the 00.16 mission-start crash (`resGetInstUrid
+  URID(Label)=0x001f0061` / `0x001e0060` from
+  `god_g000_Field_0103E31E` case `0xe`): the engine Pres loader
+  (`FUN_81017d2e` + `FUN_810180c8` in eboot) copies only the header plus the
+  selected locale's directory-table region (`table_off .. table_off+table_size`)
+  into memory, and relocates group-5/6 selector-C payload pointers relative to
+  that buffer. Stock modules store all group-5 word tables and group-6 strings
+  inside each locale's table region (before `data_start`). The editor's
+  `module_add_group2_entries` and `patch_group5_words` moved replacement
+  group-5/6 tables into the payload area after `data_start`, so the loader
+  computed pointers outside its allocation and read stale heap bytes (the
+  donor NPC-like `0x001f0061` sequence) as `DbList_tbl[0]`.
+- Added `module_repack_inline()` / `module_finalize_inline()` in
+  `src/PSVITA/rb_game.c`, run after all clone/stock module edits (including
+  `apply_clone_reference_defaults`). It rebuilds each module Pres directory:
+  header descriptors, per-locale group directories/TOCs/names, and all
+  group-5/6 inline payload slices packed inside that locale's table region;
+  group-2 local bodies are shifted to the new payload area with updated file
+  offsets. Group-2 placeholder entries keep `names_ptr=0`; multi-locale
+  descriptors, labels, and extended `MissionModuleID_tbl` payloads are
+  preserved.
+- Added layout regression assertions to `tests/host_validate.py` (including
+  cloned 21313/21314/21315 and edited stock modules, plus `DbList_tbl` bytes
+  in all locales) and `tests/test_ge2rb_formats.py` (stock module invariant).
+  User-format-07 project `21313` rebuild now has module span 3,530,828 bytes,
+  table regions ending at `data_start=0x4170`, all group-5/6 inline locations
+  inside their locale tables, `DbList_tbl=(6..14)`, and field-54 assets intact.
+- Verified `tests/host_rb_test.c` + `tests/host_validate.py`,
+  `tests/test_ge2rb_formats.py`, and `make` publishing 00.17.

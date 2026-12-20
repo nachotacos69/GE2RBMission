@@ -69,6 +69,20 @@ def main():
         assert game.mission_module(10815).label.endswith('815_Dam_NormalRank07.res')
         assert game.mission_module(20853).label.endswith('853_EDEN_after_DlcChallenge25.res')
         assert game.mission_module(31298).label.endswith('1298_EDEN_after_DlcChallenge675.res')
+        # Pres inline group-5/6 tables live inside each locale directory table.
+        for mid in (562, 21290):
+            mod = game.mission_module(mid)
+            assert mod.table_count == 3
+            for lang in range(mod.total_languages):
+                lo, hi = mod.tables[lang]
+                hi += lo
+                for group in (5, 6):
+                    for entry in mod.entries[lang][group]:
+                        if entry.location >> 28 not in (11, 12, 13):
+                            continue
+                        rel = entry.location & 0xfffffff
+                        stored = entry.units * 4 if group == 5 else entry.units
+                        assert lo <= rel and rel + stored <= hi, (mid, lang, entry.label)
         # Every KST row binds through +0xe0 -> MissionModuleID_tbl -> group-0 slot.
         module_table = struct.unpack_from(
             f'<{len(game.game.read_entry(game.game.find(0, 5, "MissionModuleID_tbl"))) // 4}I',

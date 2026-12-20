@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.16` is a standalone PS Vita homebrew editor for the North American
+Build `00.17` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.16.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.17.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -250,6 +250,12 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   the game does not load a donor-field model against the new field. Combined
   with the field template asset swap this fixes the follow-up field-54 crash
   (`resGetInstUrid URID(Label)=0xffffffff` / `mlInfoInit` invalid face).
+  After every module edit the Pres directory is repacked so inline group-5/6
+  payloads remain inside each locale's directory-table region (the engine
+  loader copies only that region into memory); group-2 local bodies remain
+  after `data_start` with adjusted file offsets. This fixes the build-00.16
+  mission-start crash where `DbList_tbl` resolved outside the loaded
+  directory buffer to stale heap bytes.
 - Custom clones use isolated donor-copied modules named
   `<XXXX>_<field>_CustomNN` where `<XXXX>` is the four-digit suffix of the
   free-mission donor ID (for example donor 21290 -> `1290_Spiral_tree_39_Custom01.res`,
@@ -312,7 +318,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.16.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.17.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

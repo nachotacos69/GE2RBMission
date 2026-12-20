@@ -22,6 +22,24 @@ def read_table(module, lang, suffix):
     return Tr2(module.read_entry(module_entry(module, lang, suffix)))
 
 
+def assert_inline_tables(module):
+    """Group-5/6 inline payloads must sit inside each locale directory table."""
+    if module.table_count == 1:
+        ranges = [(0x20, module.data_start)]
+    else:
+        ranges = [(off, off + size) for off, size in module.tables]
+    for lang in range(module.total_languages):
+        lo, hi = ranges[lang if module.table_count > 1 else 0]
+        for group in (5, 6):
+            for entry in module.entries[lang][group]:
+                if entry.location >> 28 not in (11, 12, 13):
+                    continue
+                rel = entry.location & 0xfffffff
+                stored = entry.units * 4 if group == 5 else entry.units
+                assert lo <= rel and rel + stored <= hi, (
+                    module.label, lang, group, entry.label, hex(rel), stored, hex(lo), hex(hi))
+
+
 def main(root):
     with GameTree(root) as g:
         tables = [Kst(g.db.read_entry(g.db.find(lang, 2, 'mission.kst')), 312)
@@ -62,6 +80,7 @@ def main(root):
         # 21314 clones free mission 20647 directly (no unrelated ref rewrite).
         story_clone = g.mission_module(21314)
         assert story_clone.label.endswith('647_Building_Custom01.res')
+        assert_inline_tables(story_clone)
         assert struct.unpack('<5I', story_clone.read_entry(story_clone.find(0, 5, 'FieldBgm_tbl'))) == (10, 11, 200, 13, 14)
         assert struct.unpack('<15I', story_clone.read_entry(story_clone.find(0, 5, 'Parameter_tbl'))) == (
             1800, 0, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -88,9 +107,13 @@ def main(root):
         assert struct.unpack_from('<H', tables[0].rows[21315], 0xe2)[0] == 1606
         twin = g.mission_module(21315)
         assert twin.label.endswith('1298_EDEN_after_Custom01.res')
+        assert_inline_tables(twin)
         assert any(e.label == 'Field_226.ixo' for e in twin.entries[0][2])
         for lang in range(3):
             assert struct.unpack('<5I', twin.read_entry(twin.find(lang, 5, 'FieldBgm_tbl'))) == (209, 36, 264, 38, 39)
+            db = next(e for e in twin.entries[lang][5] if e.label == 'DbList_tbl')
+            assert db.location >> 28 in (11, 12, 13)
+            assert struct.unpack('<9I', twin.read_entry(db)) == (6, 7, 8, 9, 10, 11, 12, 13, 14)
             assert struct.unpack('<I', twin.read_entry(twin.find(lang, 5, 'EventScript_tbl'))) == (0xffffffff,)
             assert struct.unpack('<I', twin.read_entry(twin.find(lang, 5, 'FieldID_tbl'))) == (54,)
             param = struct.unpack('<15I', twin.read_entry(twin.find(lang, 5, 'Parameter_tbl')))
@@ -152,6 +175,8 @@ def main(root):
         clone = g.mission_module(21313)
         assert donor.label.endswith('562_Park_NormalRank01.res')
         assert clone.label.endswith('562_Park_Custom01.res')
+        assert_inline_tables(donor)
+        assert_inline_tables(clone)
         assert donor.label != clone.label
         # Group-2 placeholder slot 0 must keep names_ptr=0 so the game's loader
         # flags it as unused instead of trying to read locator 0 at mission start.
@@ -217,6 +242,7 @@ def main(root):
             assert dvals and dvals == cvals, label
         # Stock module class replacement/deletion, spawn deletion and BGM replacement.
         edited = g.mission_module(21128)
+        assert_inline_tables(edited)
         eb = read_table(edited, 0, 'en_base.tr2')
         assert eb.ids == (1, 2, 3, 4, 5, 6, 7, 8, 9)
         names = [eb.cell_by_id('en_base_name', i).rstrip(b'\0').decode() for i in eb.ids]

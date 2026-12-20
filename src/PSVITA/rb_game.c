@@ -800,6 +800,178 @@ static bool module_add_group2_entries(Buf *mod, const RbRes *res, const NewModul
 }
 
 typedef struct {
+    uint32_t toc_new, old_rel, extra_off;
+    uint8_t tag, in_extra;
+} RepackGroup2Loc;
+
+/* The engine loader copies only the selected locale's directory-table region
+ * (header + one table described at 0x20/0x24) into memory.  Group-5 word
+ * tables and group-6 strings are inline selector-C/D payloads that must live
+ * inside that same table region; group-2 local bodies live in the payload
+ * region after data_start and are loaded on demand from file offsets.
+ * Earlier editing helpers append replacement group-5 blobs to the end of the
+ * module (past data_start), which makes the loader compute pointers outside
+ * its allocated directory buffer.  Repack every modified module so inline
+ * group-5/6 payloads sit inside each locale table region again and all local
+ * group-2 offsets remain valid after the payload shift. */
+static bool module_repack_inline(Buf *mod, const RbRes *res, char *error, size_t error_cap)
+{
+    if (!mod || !res || !mod->data || res->size > mod->size) {
+        snprintf(error, error_cap, "Invalid module for inline repack"); return false;
+    }
+    const uint8_t *old = mod->data;
+    size_t old_size = mod->size;
+    uint32_t old_data_start = res->data_start;
+    if (old_data_start > old_size) {
+        snprintf(error, error_cap, "Invalid module directory bounds"); return false;
+    }
+    uint32_t tables = res->shared ? 1u : res->stored_tables;
+    if (tables < 1 || tables > 6) {
+        snprintf(error, error_cap, "Unsupported module table count"); return false;
+    }
+    uint32_t header_size = res->shared ? 0x20u : res->table_off[0];
+    if (header_size < 0x20 || header_size > old_data_start ||
+        (res->shared ? 0 : 0x20u + tables * 8u > header_size)) {
+        snprintf(error, error_cap, "Invalid module header size"); return false;
+    }
+    Buf nb = {0}, extra = {0};
+    RepackGroup2Loc *g2 = NULL;
+    size_t g2_n = 0, g2_cap = 0;
+    bool ok = true;
+    if (!buf_append(&nb, old, header_size)) { ok = false; }
+    for (uint32_t li = 0; li < tables && ok; ++li) {
+        uint32_t tab_off_old = res->table_off[li];
+        uint32_t tab_off_new = (uint32_t)nb.size;
+        uint8_t zeros64[64]; memset(zeros64, 0, sizeof(zeros64));
+        if (!buf_append(&nb, zeros64, 64)) { ok = false; break; }
+        uint32_t dir_old[8] = {0}, count_old[8] = {0}, dir_new[8] = {0};
+        for (int g = 0; g < 8; ++g) {
+            if (tab_off_old + (uint32_t)(g + 1) * 8u > old_data_start) { ok = false; break; }
+            dir_old[g] = rd32g(old + tab_off_old + (uint32_t)g * 8);
+            count_old[g] = rd32g(old + tab_off_old + (uint32_t)g * 8 + 4);
+            dir_new[g] = (uint32_t)nb.size;
+            size_t bytes = (size_t)count_old[g] * 32u;
+            if (bytes && !buf_reserve(&nb, bytes)) { ok = false; break; }
+            if (bytes) { memset(nb.data + nb.size, 0, bytes); nb.size += bytes; }
+        }
+        if (!ok) break;
+        for (int g = 0; g < 8 && ok; ++g) {
+            for (uint32_t slot = 0; slot < count_old[g] && ok; ++slot) {
+                uint64_t toco = (uint64_t)dir_old[g] + (uint64_t)slot * 32u;
+                if (toco + 32 > old_data_start) { ok = false; break; }
+                const uint8_t *otoc = old + toco;
+                uint32_t loc = rd32g(otoc);
+                uint32_t units = rd32g(otoc + 4);
+                uint32_t names_ptr = rd32g(otoc + 8);
+                uint32_t parts = rd32g(otoc + 12);
+                if (parts > 16) { ok = false; break; }
+                uint32_t names_at = 0;
+                if (parts) {
+                    if (names_ptr + parts * 4u > old_data_start) { ok = false; break; }
+                    names_at = (uint32_t)nb.size;
+                    uint8_t name_zeros[64]; memset(name_zeros, 0, sizeof(name_zeros));
+                    if (!buf_append(&nb, name_zeros, parts * 4u)) { ok = false; break; }
+                    for (uint32_t k = 0; k < parts && ok; ++k) {
+                        uint32_t ptr = rd32g(old + names_ptr + k * 4u);
+                        if (ptr >= old_data_start) { ok = false; break; }
+                        size_t len = 0;
+                        while (ptr + len < old_data_start && old[ptr + len]) ++len;
+                        if (ptr + len >= old_data_start) { ok = false; break; }
+                        uint32_t str_at = (uint32_t)nb.size;
+                        if (!buf_append(&nb, old + ptr, len + 1)) { ok = false; break; }
+                        wr32g(nb.data + names_at + k * 4u, str_at);
+                    }
+                }
+                if (!ok) break;
+                uint32_t toc_new = dir_new[g] + slot * 32u;
+                memcpy(nb.data + toc_new, otoc, 32);
+                wr32g(nb.data + toc_new + 8, names_at);
+                uint32_t tag = loc >> 28;
+                bool inline_payload = (tag == 11 || tag == 12 || tag == 13);
+                if (!inline_payload) continue;
+                uint32_t rel = loc & 0x0FFFFFFFu;
+                size_t stored = g == 5 ? (size_t)units * 4u : (size_t)units;
+                if (rel > old_size || stored > old_size - rel) { ok = false; break; }
+                if (g == 2) {
+                    /* Group-2 local bodies belong in the payload area. */
+                    if (g2_n == g2_cap) {
+                        size_t ncap = g2_cap ? g2_cap * 2 : 64;
+                        RepackGroup2Loc *ng = realloc(g2, ncap * sizeof(*ng));
+                        if (!ng) { ok = false; break; }
+                        g2 = ng; g2_cap = ncap;
+                    }
+                    RepackGroup2Loc *r = &g2[g2_n];
+                    memset(r, 0, sizeof(*r));
+                    r->toc_new = toc_new; r->old_rel = rel; r->tag = (uint8_t)tag;
+                    if (rel < old_data_start) {
+                        r->extra_off = (uint32_t)extra.size;
+                        if (!buf_append(&extra, old + rel, stored)) { ok = false; break; }
+                        r->in_extra = 1;
+                    }
+                    ++g2_n;
+                } else if (g == 5 || g == 6) {
+                    /* Group-5/6 inline tables must remain in the directory region. */
+                    if (!buf_pad(&nb, 16)) { ok = false; break; }
+                    uint32_t at = (uint32_t)nb.size;
+                    if (!buf_append(&nb, old + rel, stored)) { ok = false; break; }
+                    if (!buf_pad(&nb, 16)) { ok = false; break; }
+                    wr32g(nb.data + toc_new, (tag << 28) | (at & 0x0FFFFFFFu));
+                } else {
+                    snprintf(error, error_cap, "Unexpected inline resource in group %d", g);
+                    ok = false; break;
+                }
+            }
+        }
+        if (!ok) break;
+        if (!buf_pad(&nb, 16)) { ok = false; break; }
+        uint32_t tab_size_new = (uint32_t)nb.size - tab_off_new;
+        for (int g = 0; g < 8; ++g) {
+            wr32g(nb.data + tab_off_new + (uint32_t)g * 8u, dir_new[g]);
+            wr32g(nb.data + tab_off_new + (uint32_t)g * 8u + 4u, count_old[g]);
+        }
+        if (!res->shared) {
+            wr32g(nb.data + 0x20 + li * 8u, tab_off_new);
+            wr32g(nb.data + 0x20 + li * 8u + 4u, tab_size_new);
+        }
+    }
+    if (ok && !buf_pad(&nb, 16)) ok = false;
+    uint32_t new_data_start = (uint32_t)nb.size;
+    if (ok) {
+        wr32g(nb.data + 0x10, new_data_start);
+        if (!buf_append(&nb, extra.data, extra.size)) ok = false;
+        uint32_t old_payload_new_at = (uint32_t)nb.size;
+        if (ok && old_size > old_data_start &&
+            !buf_append(&nb, old + old_data_start, old_size - old_data_start)) ok = false;
+        int64_t delta = (int64_t)old_payload_new_at - (int64_t)old_data_start;
+        for (size_t i = 0; i < g2_n && ok; ++i) {
+            RepackGroup2Loc *r = &g2[i];
+            uint32_t new_rel;
+            if (r->in_extra) {
+                new_rel = new_data_start + r->extra_off;
+            } else {
+                new_rel = (uint32_t)((int64_t)r->old_rel + delta);
+            }
+            wr32g(nb.data + r->toc_new, ((uint32_t)r->tag << 28) | (new_rel & 0x0FFFFFFFu));
+        }
+    }
+    free(extra.data); free(g2);
+    if (!ok) { free(nb.data); snprintf(error, error_cap, "Cannot repack module inline data"); return false; }
+    free(mod->data);
+    mod->data = nb.data; mod->size = nb.size; mod->cap = nb.cap;
+    return true;
+}
+
+static bool module_finalize_inline(Buf *mod, char *error, size_t error_cap)
+{
+    RbRes fresh;
+    if (!rb_res_parse(mod->data, mod->size, &fresh)) {
+        snprintf(error, error_cap, "Cannot parse module for inline repack");
+        return false;
+    }
+    return module_repack_inline(mod, &fresh, error, error_cap);
+}
+
+typedef struct {
     uint32_t id;
     uint8_t *cell[RB_TR2_MAX_COLUMNS];
     uint32_t len[RB_TR2_MAX_COLUMNS];
@@ -4648,6 +4820,10 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "Clone clean defaults failed: %s", err); goto done;
         }
+        if (!module_finalize_inline(&mod, err, sizeof(err))) {
+            free(mod.data); rb_game_encounter_free(enc_work);
+            snprintf(message, message_cap, "Clone module repack failed: %s", err); goto done;
+        }
         rb_game_encounter_free(enc_work);
         uint32_t block_mod = 0;
         if (!append_patch(patch_out, &append_pos, mod.data, mod.size, &block_mod)) {
@@ -4692,6 +4868,10 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
                                 err, sizeof(err), &changed)) {
             free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "%s", err); goto done;
+        }
+        if (changed && !module_finalize_inline(&mod, err, sizeof(err))) {
+            free(mod.data); rb_game_encounter_free(enc_work);
+            snprintf(message, message_cap, "Stock module repack failed: %s", err); goto done;
         }
         rb_game_encounter_free(enc_work);
         if (!changed) { free(mod.data); continue; }
