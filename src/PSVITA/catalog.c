@@ -27,7 +27,7 @@ bool rc_load(RcCatalog *cat)
     uint8_t *data = malloc((size_t)sz);
     if (!data || fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return false; }
     fclose(f);
-    if (memcmp(data, "GE2RBC01", 8) || u32(data + 8) != 1) { free(data); return false; }
+    if (memcmp(data, "GE2RBC02", 8) || u32(data + 8) != 2) { free(data); return false; }
     uint32_t count = u32(data + 12), locales = u32(data + 16), rec_size = u32(data + 20);
     uint32_t payload = u32(data + 24);
     if (locales != RB_LOCALES || rec_size != 204 || count > 2048 || 32ull + payload != (size_t)sz ||
@@ -41,6 +41,7 @@ bool rc_load(RcCatalog *cat)
         m->type = r[8]; m->variant = r[9]; m->rank = r[10]; m->field = r[11];
         m->picture = (int16_t)u16(r + 12);
         m->icon_count = r[14];
+        m->category = r[15];
         if (m->icon_count > RB_MAX_ICONS) { free(items); free(data); return false; }
         for (unsigned k = 0; k < RB_MAX_ICONS; ++k) m->icons[k] = u16(r + 16 + k * 2);
         const uint8_t *offs = r + 144;

@@ -94,7 +94,30 @@ def main(root):
             dvals = [donor.read_entry(e) for e in donor.entries[0][2] if e.label == label]
             cvals = [clone.read_entry(e) for e in clone.entries[0][2] if e.label == label]
             assert dvals and dvals == cvals, label
-    print('host build validation passed: independent custom module, Custom category label, field assets preserved')
+        # Stock module class replacement/deletion, spawn deletion and BGM replacement.
+        edited = g.mission_module(21128)
+        eb = read_table(edited, 0, 'en_base.tr2')
+        assert eb.ids == (1, 2, 3, 4, 5, 6, 7, 8)
+        names = [eb.cell_by_id('en_base_name', i).rstrip(b'\0').decode() for i in eb.ids]
+        assert names == ['BoxFish_1', 'OgreTail_Thunder_1', 'OgreTail_Thunder_2',
+                         'CocoonMaiden_Ice_1', 'ZakoWalker_1', 'ZakoCannon_1',
+                         'ZakoCannon_2', 'Devil_1'], names
+        qf = read_table(edited, 0, 'quest_flow.tr2')
+        assert qf.ids == (1, 2, 4, 5)
+        assert [qf.cell_by_id('quest_flow_enemy_entry_class_id', i)[0] for i in qf.ids] == [5, 8, 3, 3]
+        assert qf.cell_by_id('quest_flow_start_reaching_quest_ids', 4) == b''
+        for table, expected in (('EnemyList_tbl', (3, 4, 4, 6, 51, 8, 8, 9)),
+                                ('Smi_tbl', (32, 33, 33, 35, 52, 37, 37, 38)),
+                                ('FieldBgm_tbl', (10, 11, 12, 13, 14))):
+            raw = edited.read_entry(edited.find(0, 5, table))
+            assert struct.unpack(f'<{len(raw)//4}I', raw) == expected, table
+        for lang in range(3):
+            assert len(edited.entries[lang][2]) == 53
+            assert edited.entries[lang][2][51].label == 'MS_105N_zako_walker.res'
+            assert edited.entries[lang][2][52].label == 'state_meta_info.emi'
+            assert edited.entries[lang][2][51].location >> 28 in (12, 13)
+
+    print('host build validation passed: independent custom module, Custom category label, class/spawn/BGM edits, field assets preserved')
 
 
 if __name__ == '__main__':

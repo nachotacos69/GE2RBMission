@@ -9,7 +9,7 @@ void ui_begin(void);
 void ui_present(void);
 void ui_loading(const char *message, unsigned current, unsigned total);
 void ui_compile_progress(const char *phase, unsigned current, unsigned total,
-                         double read_mib, double write_mib, double seconds_left, bool cancellable);
+                         unsigned elapsed_sec, bool cancellable);
 void ui_shutdown(void);
 int ui_font_ready(void);
 int ui_load_maps(const char *path);

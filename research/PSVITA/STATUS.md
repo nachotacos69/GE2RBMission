@@ -185,3 +185,35 @@ Updated: 2026-12-20 (during first continuation session after interruption)
   app auto-installs the executable override into rePatch during Build.
 - Added multi-mission sample checks and Result KST verification to host and
   format tests.
+
+
+## 2026-12-20 editor build 00.05 — Mission Order UI, class/spawn/BGM editing
+
+- Map banner atlas UVs fixed to exact 384x96 pixel fractions on the 2048x1024
+  `Base_Mission_Wallpaper.gxt` layout (one properly cropped banner per mission).
+- `catalog.vcat` format 02 adds mission-order category (`mission.kst` row
+  `+0xf0`); runtime catalog parser reads byte 15 as `category`.
+- Browser rebuilt as the Mission Order hierarchy: order -> rank -> mission
+  list, with Standard Mission, Hard Mission, Extras, Special, GE2RB Missions,
+  Special Missions and Custom. Empty/RNG-locked ranks are dimmed; Custom lists
+  draft clones (also visible under Extras > Custom Missions in game).
+- Enemy editor supports class replacement from the donor database (all class
+  TR2 tables 0..8/12 plus donor model `.res` and `state_meta_info.emi` imported
+  through extended module group-2 directories and remapped `EnemyList_tbl` /
+  `Smi_tbl`), class deletion (spawn rows removed, remaining class IDs and
+  `enemy_entry_table` wave references remapped) and restoring the original
+  class. Duplicate final roster behavior names are rejected.
+- Spawn editor supports deleting individual `quest_flow` rows (prerequisites
+  referencing deleted rows are cleared) and restoring them; preview applies
+  deletions/class remaps in memory.
+- BGM editor edits all five module `FieldBgm_tbl` slots with track picker and
+  preview; compiler appends updated group-5 words for stock and clone modules.
+- Build now runs in a worker thread with progress phases, elapsed/estimated
+  time, Circle cancellation before publish, staged-output cleanup on cancellation
+  or failure, and a final result screen. Host hook API `rb_game_build_ex`.
+- Project format 03 includes class ops, BGM slots and deleted quests; format 02
+  projects migrate automatically on load. Rank edits on normal missions also
+  update Mission Order category (`+0xf0`).
+- Verified: host feature build + `tests/host_validate.py` (class replace/delete,
+  spawn delete/remap, BGM, custom clone, Result KST), `tests/test_ge2rb_formats.py`,
+  `make vita` (VPK 00.05).

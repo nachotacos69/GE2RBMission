@@ -5,7 +5,7 @@
 
 typedef struct {
     uint16_t id, time, order, module_prefix;
-    uint8_t type, variant, rank, field;
+    uint8_t type, variant, rank, field, category;
     int16_t picture;
     uint8_t icon_count;
     uint16_t icons[RB_MAX_ICONS];

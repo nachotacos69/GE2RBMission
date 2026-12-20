@@ -291,21 +291,28 @@ void ui_loading(const char *message, unsigned current, unsigned total)
     ui_present();
 }
 
-void ui_compile_progress(const char *phase,unsigned current,unsigned total,
-                         double read_mib,double write_mib,double seconds_left,bool cancellable)
+void ui_compile_progress(const char *phase, unsigned current, unsigned total,
+                         unsigned elapsed_sec, bool cancellable)
 {
     ui_begin();
-    ui_text_box(70,120,820,48,28,0xfff7e6d5,"Building saved mission drafts");
-    ui_text_box(70,190,820,80,22,0xffc0db52,phase);
-    ui_fill(70,292,820,12,0xff2f1f15);
-    if(total)ui_fill(70,292,820.0f*current/total,12,0xffc0db52);
-    char text[160];
-    snprintf(text,sizeof(text),"%u%%   Read %.2f MiB/s   Write %.2f MiB/s",total ? (unsigned)(100ull*current/total):0,read_mib,write_mib);
-    ui_text_box(70,330,820,40,20,0xffbba392,text);
-    if(seconds_left>=0)snprintf(text,sizeof(text),"Current step remaining: %um %02us",(unsigned)seconds_left/60,(unsigned)seconds_left%60);
-    else snprintf(text,sizeof(text),"Current step remaining: estimating...");
-    ui_text_box(70,380,820,40,20,0xffbba392,text);
-    ui_text_box(70,444,820,65,18,0xffbba392,cancellable ? "Circle: cancel build and retain previous output.\nDrafts are already saved.":"Publishing verified output. Please wait.");
+    ui_text_box(70, 112, 820, 48, 28, 0xfff7e6d5, "GE2RB Mission Editor — Build");
+    ui_text_box(70, 174, 820, 70, 21, 0xffc0db52, phase && phase[0] ? phase : "Preparing build...");
+    ui_fill(70, 274, 820, 14, 0xff2f1f15);
+    if (total) ui_fill(70, 274, 820.0f * (current > total ? total : current) / total, 14, 0xffc0db52);
+    char text[200];
+    snprintf(text, sizeof(text), "%u%%   Elapsed %um %02us", total ? (unsigned)(100ull * (current > total ? total : current) / total) : 0,
+             elapsed_sec / 60, elapsed_sec % 60);
+    ui_text_box(70, 312, 820, 32, 21, 0xffbba392, text);
+    if (current > 0 && total > current) {
+        unsigned remain = (unsigned)((unsigned long long)elapsed_sec * (total - current) / current);
+        snprintf(text, sizeof(text), "Estimated remaining: %um %02us", remain / 60, remain % 60);
+    } else {
+        snprintf(text, sizeof(text), "Staged output is only published after every resource verifies.");
+    }
+    ui_text_box(70, 356, 820, 32, 18, 0xffbba392, text);
+    ui_text_box(70, 420, 820, 68, 18, 0xffbba392,
+                cancellable ? "Circle: cancel this build and keep the previous rePatch output.\nSaved drafts remain untouched in project.bin."
+                            : "Publishing verified output. Please wait and do not power off.");
     ui_present();
 }
 
@@ -318,8 +325,12 @@ void ui_map(unsigned field, int x, int y, int width)
 {
     if (map_atlas && field < 72 && map_pictures[field] >= 0) {
         unsigned picture = (unsigned)map_pictures[field];
-        quad(map_atlas, x, y, width, width / 4.0f, (picture % 4) / 4.0f,
-             (picture / 4) / 8.0f, 0.25f, 0.125f, 0xffffffff);
+        /* The atlas is 2048x1024 but tiles are 384x96 at 4x8 grid (not
+         * 2048-wide tiles).  Use exact pixel UVs so one banner is shown. */
+        const float aw = 2048.0f, ah = 1024.0f, tw = 384.0f, th = 96.0f;
+        quad(map_atlas, x, y, width, width / 4.0f,
+             (picture % 4) * (tw / aw), (picture / 4) * (th / ah),
+             tw / aw, th / ah, 0xffffffff);
     } else {
         ui_fill(x, y, width, width / 4.0f, 0xff2f1f15);
         ui_text(x + 8, y + 8, 2, 0xffbba392, "Map preview unavailable");

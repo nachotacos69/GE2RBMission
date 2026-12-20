@@ -19,7 +19,7 @@ int main(void)
     if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
     uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
     if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
-    RbEdit edits[2]; memset(edits, 0, sizeof(edits));
+    RbEdit edits[3]; memset(edits, 0, sizeof(edits));
     RbEdit *e = &edits[0];
     e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
     copy_mission_strings(k, 562, e);
@@ -55,8 +55,37 @@ int main(void)
     uint8_t cnum = 1;
     rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 13, 0, &cnum, 1);
     rb_game_enemies_free(&en);
+
+    /* Cross-module class replacement/deletion, explicit spawn deletion and BGM replacement. */
+    RbEdit *f = &edits[2];
+    f->id = 21128; f->kst_dirty = 0; f->enemy_dirty = 1;
+    f->time = 1801; f->type = 1; f->variant = 4; f->rank = 15; f->field = 4;
+    copy_mission_strings(k, 21128, f);
+    f->class_op_count = 2;
+    f->class_ops[0] = (RbClassOp){1, 6, 562, 3};
+    f->class_ops[1] = (RbClassOp){2, 4, 0, 0};
+    f->deleted_quests[6] = 1;
+    f->bgm_dirty = 1;
+    for (int i = 0; i < 5; ++i) f->bgm[i] = (uint16_t)(10 + i);
+
+    /* Preview path must hide deleted spawns and remap surviving class IDs. */
+    RbEncounter *pv = calloc(1, sizeof(*pv));
+    RbEdit pv_edit; memset(&pv_edit, 0, sizeof(pv_edit));
+    pv_edit.id = 562; pv_edit.enemy_dirty = 1; pv_edit.class_op_count = 1;
+    pv_edit.class_ops[0] = (RbClassOp){2, 2, 0, 0};
+    pv_edit.deleted_quests[1] = 1;
+    if (!pv || !rb_game_encounter_load(&g, 562, pv, err, sizeof(err))) {
+        printf("preview load fail: %s\n", err); free(pv); return 1;
+    }
+    rb_game_encounter_apply_view(pv, &pv_edit);
+    if (!pv->tab[RB_TAB_EN_BASE].present || !pv->tab[RB_TAB_QUEST_FLOW].present ||
+        pv->tab[RB_TAB_EN_BASE].tr2.count != 2 || pv->tab[RB_TAB_QUEST_FLOW].tr2.count != 2) {
+        printf("preview transform mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
+    }
+    rb_game_encounter_free(pv); free(pv);
+
     char msg[256] = "";
-    bool ok = rb_game_build(&g, edits, 2, msg, sizeof(msg));
+    bool ok = rb_game_build(&g, edits, 3, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);
     for (int l = 0; l < RB_LOCALES; ++l) free(kdata[l]);
     rb_game_close(&g);

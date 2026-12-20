@@ -54,6 +54,8 @@ typedef struct {
     unsigned class_count;
     char class_display[RB_MAX_ENEMIES][64];
     char class_internal[RB_MAX_ENEMIES][64];
+    bool bgm_present;
+    uint32_t bgm[5];
 } RbEncounter;
 
 bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
@@ -61,7 +63,14 @@ bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
 void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit);
 void rb_game_encounter_free(RbEncounter *enc);
 
+typedef struct {
+    void (*progress)(void *user, const char *phase, unsigned current, unsigned total, bool cancellable);
+    void *user;
+    volatile int *cancel;
+} RbBuildHooks;
 bool rb_game_build(RbGame *game, const RbEdit *edits, unsigned edit_count,
                    char *message, size_t message_cap);
+bool rb_game_build_ex(RbGame *game, const RbEdit *edits, unsigned edit_count,
+                      const RbBuildHooks *hooks, char *message, size_t message_cap);
 
 #endif

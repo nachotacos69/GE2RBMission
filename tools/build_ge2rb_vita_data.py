@@ -79,6 +79,8 @@ def build_catalog(game, output):
         icons = list(struct.unpack(f'<{n_icons}H', icons_raw[:n_icons * 2])) if n_icons else []
         icons += [0] * (64 - n_icons)
         picture = FIELD_PICTURES[field] if field < len(FIELD_PICTURES) else -1
+        raw_category = int.from_bytes(row0[0xf0:0xf2], 'little')
+        category = raw_category if 1 <= raw_category <= 15 else 0
         offs = [0] * 15
         for lang in range(3):
             row = tables[lang].rows[ident]
@@ -88,13 +90,13 @@ def build_catalog(game, output):
                 offs[lang * 5 + k] = base_record + record_size * len(ids) + len(pool)
                 pool.extend(raw + b'\0')
         rec = struct.pack('<HHHHBBBBhBB64H', ident, time, order, ident % 10000,
-                          typ, variant, rank, field, picture, n_icons, 0, *icons)
+                          typ, variant, rank, field, picture, n_icons, category, *icons)
         rec += struct.pack('<15I', *offs)
         if len(rec) != record_size:
             raise AssertionError(len(rec))
         records += rec
     payload = bytes(records + pool)
-    header = struct.pack('<8s6I', b'GE2RBC01', 1, len(ids), 3, record_size, len(payload), fnv(payload))
+    header = struct.pack('<8s6I', b'GE2RBC02', 2, len(ids), 3, record_size, len(payload), fnv(payload))
     content = header + payload
     output.parent.mkdir(parents=True, exist_ok=True)
     if not output.exists() or output.read_bytes() != content:

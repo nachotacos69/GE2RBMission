@@ -632,8 +632,16 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 wr16(row + 0xe0, clone_module_refs[edit_index]);
             }
             if (ed && ed->meta_dirty) {
+                uint16_t orig_cat = rd16(src_row + 0xf0);
+                uint8_t orig_rank = src_row[6];
                 wr16(row + 2, ed->time);
                 row[4] = ed->type; row[5] = ed->variant; row[6] = ed->rank; row[7] = ed->field;
+                /* reserved[0] carries the catalog category/rank.  Keep Mission
+                 * Order category in sync when the user changes difficulty rank,
+                 * while leaving hidden continuation categories (241..254) alone. */
+                if (ed->reserved[0] && ed->reserved[0] <= 15 &&
+                    orig_cat == ed->reserved[0] && ed->rank != orig_rank)
+                    wr16(row + 0xf0, ed->rank);
             }
             if (ed && ed->is_clone) {
                 /* Custom missions live in mission type 2 ("Extras") under the
@@ -888,6 +896,61 @@ bool rb_tr2_rebuild_raw(const RbTr2 *orig, int replace_col, uint32_t row_count,
                 uint32_t len = 0;
                 const uint8_t *cell = r < orig->count ? rb_tr2_cell(orig, (int)c, r, &len) : NULL;
                 if (cell && !buf_append(&col, cell, len)) { free(col.data); free(b.data); return false; }
+            }
+        }
+        wr32(col.data + 128 + count * 4, (uint32_t)col.size);
+        if (!buf_pad16(&col)) { free(col.data); free(b.data); return false; }
+        uint8_t *d = b.data + 64 + c * 20;
+        wr32(d, c); wr32(d + 4, (uint32_t)b.size); wr32(d + 8, orig->col[c].flags);
+        wr32(d + 12, (uint32_t)col.size); wr32(d + 16, (uint32_t)col.size);
+        if (!buf_append(&b, col.data, col.size)) { free(col.data); free(b.data); return false; }
+        free(col.data);
+    }
+    *out = b.data; if (out_len) *out_len = b.size;
+    return true;
+}
+
+bool rb_tr2_build_custom(const RbTr2 *orig, uint32_t row_count, const uint32_t *ids,
+                         const uint8_t *const *cells, const uint32_t *lens,
+                         uint8_t **out, size_t *out_len)
+{
+    if (!orig || !out) return false;
+    uint32_t fields = orig->fields, count = row_count;
+    Buf b = {0};
+    if (!buf_append(&b, orig->data, 64)) return false;
+    if (!buf_reserve(&b, fields * 20 + 4 + (size_t)count * 4 + 16)) { free(b.data); return false; }
+    memset(b.data + b.size, 0, fields * 20);
+    b.size += fields * 20;
+    uint8_t count_le[4] = {(uint8_t)count, (uint8_t)(count >> 8),
+                           (uint8_t)(count >> 16), (uint8_t)(count >> 24)};
+    if (!buf_append(&b, count_le, 4)) { free(b.data); return false; }
+    for (uint32_t r = 0; r < count; ++r) {
+        uint8_t id_le[4] = {(uint8_t)ids[r], (uint8_t)(ids[r] >> 8),
+                            (uint8_t)(ids[r] >> 16), (uint8_t)(ids[r] >> 24)};
+        if (!buf_append(&b, id_le, 4)) { free(b.data); return false; }
+    }
+    if (!buf_pad16(&b)) { free(b.data); return false; }
+    for (uint32_t c = 0; c < fields; ++c) {
+        Buf col = {0};
+        if (orig->col[c].pos + 128 > orig->size) { free(col.data); free(b.data); return false; }
+        if (!buf_append(&col, orig->data + orig->col[c].pos, 128)) { free(col.data); free(b.data); return false; }
+        wr32(col.data + 124, count);
+        if (orig->col[c].width) {
+            uint16_t maximum = rd16(col.data + 118);
+            for (uint32_t r = 0; r < count; ++r) {
+                uint32_t units = lens[(size_t)r * fields + c] / orig->col[c].width;
+                if (units > maximum && units <= 0xffff) maximum = (uint16_t)units;
+            }
+            wr16(col.data + 118, maximum);
+        }
+        size_t first = 136 + 4 * count;
+        if (!buf_reserve(&col, first)) { free(col.data); free(b.data); return false; }
+        while (col.size < first) { uint8_t z = 0; col.data[col.size++] = z; }
+        for (uint32_t r = 0; r < count; ++r) {
+            wr32(col.data + 128 + r * 4, (uint32_t)col.size);
+            size_t idx = (size_t)r * fields + c;
+            if (lens[idx] && !buf_append(&col, cells[idx], lens[idx])) {
+                free(col.data); free(b.data); return false;
             }
         }
         wr32(col.data + 128 + count * 4, (uint32_t)col.size);

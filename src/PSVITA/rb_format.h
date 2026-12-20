@@ -16,6 +16,7 @@
 #define RB_MAX_OVERRIDES 64
 #define RB_OVERRIDE_BYTES 40
 #define RB_TABLE_COUNT 13
+#define RB_MAX_CLASS_OPS 9
 
 enum {
     RB_TAB_EN_BASE = 0, RB_TAB_EN_ATK, RB_TAB_EN_DEF, RB_TAB_EN_HIT_ATK,
@@ -30,6 +31,13 @@ typedef struct {
     uint8_t table, column, offset, size;
     uint8_t value[RB_OVERRIDE_BYTES];
 } RbOverride;
+
+typedef struct {
+    uint8_t action;          /* 1=replace, 2=delete, 3=add from donor */
+    uint8_t target;          /* target class ID 1..9 (0 for add) */
+    uint16_t donor_mission;  /* enemies.vdb donor mission ID */
+    uint16_t donor_class;    /* enemies.vdb class ID */
+} RbClassOp;
 
 /* Editable mission draft. Strings are UTF-8 and limited to the capacities
  * copied by godDB_copyMissionFromDB: title 64, briefing 800, labels 80. */
@@ -48,6 +56,11 @@ typedef struct {
     char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
     char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
     RbOverride overrides[RB_MAX_OVERRIDES];
+    RbClassOp class_ops[RB_MAX_CLASS_OPS];
+    uint8_t class_op_count;
+    uint8_t bgm_dirty;
+    uint16_t bgm[5];
+    uint8_t deleted_quests[256];
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)
@@ -141,6 +154,9 @@ bool rb_tr2_rebuild(const RbTr2 *orig, int replace_col, uint32_t row_count,
 bool rb_tr2_rebuild_raw(const RbTr2 *orig, int replace_col, uint32_t row_count,
                         const uint8_t *const replacement[], const uint32_t replacement_len[],
                         uint8_t **out, size_t *out_len);
+bool rb_tr2_build_custom(const RbTr2 *orig, uint32_t row_count, const uint32_t *ids,
+                         const uint8_t *const *cells, const uint32_t *lens,
+                         uint8_t **out, size_t *out_len);
 int rb_table_index(const char *name);
 bool rb_override_set(RbEdit *edit, int table, uint32_t row, int column,
                      unsigned offset, const void *value, unsigned size);
