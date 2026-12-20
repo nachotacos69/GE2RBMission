@@ -22,7 +22,7 @@ def main():
             raw = game.db.read_entry(game.db.find(lang, 2, 'mission.kst'))
             table = Kst(raw, 312)
             custom_rows = [ident for ident, row in table.rows.items()
-                           if ident >= 30000 and row[4] == 2 and row[5] == 4
+                           if row[4] == 2 and row[5] == 4
                            and struct.unpack_from('<H', row, 0xf0)[0] == 7]
             assert len(table.rows) - len(custom_rows) == 955
             assert table.pool >= 302420
@@ -78,8 +78,10 @@ def main():
             assert index < len(module_table)
             slot = module_table[index]
             label = game.game.entries[0][0][slot].label
-            expected_prefix = f'{ident}_' if ident in custom_rows else f'{ident % 10000}_'
-            assert label.startswith(expected_prefix), (ident, label, expected_prefix)
+            if ident in custom_rows:
+                assert '_Custom' in label, (ident, label)
+            else:
+                assert label.startswith(f'{ident % 10000}_'), (ident, label)
         # Unused Mission Order category label and data-driven Survival chain fields.
         for lang in range(3):
             text = Tr2(game.game.read_entry(game.game.find(

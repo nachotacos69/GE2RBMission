@@ -158,6 +158,8 @@ bool rb_res_patch_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t 
                            uint32_t location, uint32_t units, uint32_t expanded);
 bool rb_res_rename_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t slot,
                             const char *new_name, char *error, size_t error_cap);
+bool rb_res_rename_label(uint8_t *data, const RbRes *res, const char *old_label,
+                         const char *new_label, char *error, size_t error_cap);
 bool rb_res_rewrite_names(uint8_t *data, const RbRes *res, const char *old_text,
                           const char *new_text, char *error, size_t error_cap);
 uint8_t *rb_res_read_inline(const RbRes *res, const RbEntry *entry, size_t *out_size);

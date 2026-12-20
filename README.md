@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.15` is a standalone PS Vita homebrew editor for the North American
+Build `00.16` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.15.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.16.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.15)
+### Mission Order browser (v00.16)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -163,9 +163,13 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   Saves keep `project.bin.prev` and storage keeps `project.bin.first`; the
   loader recovers complete drafts from truncated or older-format files
   instead of discarding the project.
-- Clone allocation: old clone drafts in vacant 30xxx holes (such as `30000`)
-  migrate on load to post-stock IDs (`31299+`). `rb_kst_build` updates the
-  KST bitmap maximum and extends pages if needed, and assigns every clone a
+- Clone allocation: every custom mission uses a free-mission ID in the
+  `20000..29999` range after the highest stock free ID (current stock max
+  `21312`, so new clones start at `21313`). The game's MissionOrder parser
+  (`god_5DDF4922`) classifies IDs purely by that range, so `30000+` clones
+  appeared as story missions; old saved drafts with `30000+` IDs migrate on
+  load to free IDs with survival-chain references remapped. `rb_kst_build`
+  updates the KST bitmap maximum/pages as needed, and assigns every clone a
   unique Mission Order key at `+0xe2` (`1604+` clone ordinal; the catalog now
   reads ordering from `+0xe2`, not the clear flag) and a unique save clear
   flag at `+0x16` (`803+` clone ordinal).
@@ -238,6 +242,14 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   in particular the group-2 placeholder slot 0 stays byte-identical to the
   stock module so the game's loader marks it unused instead of attempting to
   read locator 0 at mission start (the build 00.14 start-of-mission assert).
+  Field-asset swaps also rename multi-component labels correctly
+  (`Field_239.ixo` -> `Field_226.ixo` via `rb_res_rename_label`), reparse the
+  module after every payload append (avoiding stale directory pointers after
+  realloc), copy the destination field's `FieldBgm_tbl` default, and retire
+  old model/Smi slots no longer in the `EnemyList_tbl`/`Smi_tbl` roster so
+  the game does not load a donor-field model against the new field. Combined
+  with the field template asset swap this fixes the follow-up field-54 crash
+  (`resGetInstUrid URID(Label)=0xffffffff` / `mlInfoInit` invalid face).
 - Custom clones use isolated donor-copied modules named
   `<XXXX>_<field>_CustomNN` where `<XXXX>` is the four-digit suffix of the
   free-mission donor ID (for example donor 21290 -> `1290_Spiral_tree_39_Custom01.res`,
@@ -300,7 +312,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.15.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.16.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

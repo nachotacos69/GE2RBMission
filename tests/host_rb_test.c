@@ -76,7 +76,7 @@ int main(void)
     rb_override_set(e, RB_TAB_EN_ATK, 6362, 0, 0, &atk, 1);
 
     RbEdit *c = &edits[1];
-    c->id = 31299; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
+    c->id = 21313; c->donor = 562; c->is_clone = 1; c->kst_dirty = 1;
     c->time = 2400; c->field = 13;
     copy_mission_strings(k, 562, c);
     snprintf(c->str[0][0], rb_string_caps[0], "Cloned Whetstone");
@@ -142,7 +142,7 @@ int main(void)
 
     /* Story-mission clone must be sanitized against a free mission reference. */
     RbEdit *st = &edits[4];
-    st->id = 31300; st->donor = 20647; st->is_clone = 1; st->kst_dirty = 1;
+    st->id = 21314; st->donor = 20647; st->is_clone = 1; st->kst_dirty = 1;
     st->meta_dirty = 1; st->time = 1800; st->field = 4;
     copy_mission_strings(k, 20647, st);
     snprintf(st->str[0][0], rb_string_caps[0], "Clean Free Clone");
@@ -155,7 +155,7 @@ int main(void)
      * corrupt inline group-5/6 tables in any locale, and untouched story
      * briefings must be replaced by the free twin's strings. */
     RbEdit *tw = &edits[5];
-    tw->id = 31301; tw->donor = 31298; tw->is_clone = 1; tw->kst_dirty = 1;
+    tw->id = 21315; tw->donor = 31298; tw->is_clone = 1; tw->kst_dirty = 1;
     tw->meta_dirty = 1; tw->time = 2400; tw->type = 2; tw->variant = 4;
     tw->rank = 15; tw->field = 54; tw->reserved[0] = 5;
     copy_mission_strings(k, 31298, tw);

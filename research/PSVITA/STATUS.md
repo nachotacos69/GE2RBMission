@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-21 (build 00.15 continuation session)
+Updated: 2026-12-21 (build 00.16 continuation session)
 
 ## Resume here
 
@@ -529,3 +529,35 @@ Updated: 2026-12-21 (build 00.15 continuation session)
   `tests/test_ge2rb_formats.py`, user format-07 project rebuild inspection
   (module label, placeholder bytes, DLC rows all 3 locales), and `make`
   publishing `GE2RBMission-00.15.vpk`.
+
+
+## 2026-12-21 editor build 00.16 — free-range clone IDs, field54 swap crash fix, model retirement
+
+- "Copied free mission turns into a story mission": game MissionOrder parser
+  uses `god_5DDF4922(id)` which returns 1 only for IDs `20000..29999`; build
+  00.15 allocated clones at `31299+`, so both MissionOrder UI and the editor
+  variant filter treated them as story missions. Clone IDs now live in the
+  free-mission `20000..29999` range after the highest stock free mission
+  (`21312` -> new clones `21313+`); `rb_kst_build` accepts/validates that
+  range and all stale-clone filters detect the `type2/variant4/category7`
+  signature in any ID range instead of requiring `30000+`. Saved project
+  load migrates old `30000+` clone IDs to free slots, remaps survival-chain
+  phase references to the new IDs, and saves the migrated project.
+- Follow-up crash when cloning field-67 mission 21290 with field changed to
+  54 (`resGetInstUrid URID(Label)=0xffffffff`, `mlInfoInit` invalid face,
+  `kstOpenDatabase`/`searchKey` asserts): `swap_field_assets` appended the
+  field-54 `Field_226.ixo` payload but `rb_res_rewrite_names` could not rename
+  a multi-part label (`Field_239.ixo` is stored as name parts `Field_239` +
+  `ixo`), leaving a mismatched map resource label; it also never reparsed
+  the module after appends (stale directory pointers after realloc) and
+  adapted/copied every `.res` model including unreferenced donor models.
+  Added `rb_res_rename_label` for dotted labels, reparse after every asset
+  append, restricted model adaptation to the active `EnemyList_tbl` roster,
+  copied destination-field `FieldBgm_tbl` defaults, and retired unused old
+  model/Smi group-2 entries (location/units/name pointer cleared with nonzero
+  expanded size so the loader marks them unused like `g2:0`). Rebuilt user
+  project (`21313`, field 54) now has `Field_226.ixo` slot 24, zeroed old
+  model slot 4/Smi slot 28 placeholders, and no donor module reallocation
+  bloat (module 3.53 MB rather than 6.70 MB).
+- Verified host build/validation (all clones now `21313..21315`), format
+  tests, and user-project rebuild inspection. `make` publishes 00.16.

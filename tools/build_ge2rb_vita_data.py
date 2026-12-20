@@ -73,7 +73,7 @@ def build_catalog(game, output):
     def custom_clone_row(row):
         return row[4] == 2 and row[5] == 4 and int.from_bytes(row[0xf0:0xf2], 'little') == 7
     ids = sorted(ident for ident, row in tables[0].rows.items()
-                 if not (ident >= 30000 and custom_clone_row(row)))
+                 if not custom_clone_row(row))
     base_record = 32
     record_size = 220
     for ident in ids:
@@ -305,7 +305,7 @@ def build_enemies(game, output):
     prefix_field = {}
     for ident in sorted(tables.rows):
         row = tables.rows[ident]
-        if ident >= 30000 and row[4] == 2 and row[5] == 4 and int.from_bytes(row[0xf0:0xf2], 'little') == 7:
+        if row[4] == 2 and row[5] == 4 and int.from_bytes(row[0xf0:0xf2], 'little') == 7:
             continue
         pref = ident % 10000
         if pref not in prefix_mission:

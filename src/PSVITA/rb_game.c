@@ -2156,14 +2156,22 @@ static bool swap_field_assets(RbGame *g, RbEncounter *enc, Buf *mod, uint32_t ta
         uint32_t at = (uint32_t)mod->size;
         if (!buf_append(mod, payload, psz)) { free(payload); free(tbuf); snprintf(error, error_cap, "Out of memory"); return false; }
         free(payload);
-        if (!rb_res_patch_slot_all(mod->data, &enc->res, 2, slot, (12u << 28) | at,
+        RbRes fresh;
+        if (!rb_res_parse(mod->data, mod->size, &fresh)) {
+            free(tbuf); snprintf(error, error_cap, "Cannot parse module after field asset %s", tlabel); return false;
+        }
+        if (!rb_res_patch_slot_all(mod->data, &fresh, 2, slot, (12u << 28) | at,
                                    (uint32_t)psz, (uint32_t)psz)) {
             free(tbuf); snprintf(error, error_cap, "Cannot patch field asset %s", tlabel); return false;
         }
-        if (strcmp(tlabel, mlabel) && strlen(mlabel) <= strlen(tlabel)) {
+        if (strcmp(tlabel, mlabel)) {
             char rerr[96] = "";
-            rb_res_rewrite_names(mod->data, &enc->res, tlabel, mlabel, rerr, sizeof(rerr));
+            if (!rb_res_rename_label(mod->data, &fresh, tlabel, mlabel, rerr, sizeof(rerr))) {
+                free(tbuf); snprintf(error, error_cap, "Cannot rename field asset %s: %s",
+                                     tlabel, rerr[0] ? rerr : "missing label"); return false;
+            }
         }
+        enc->res = fresh;
         *changed = true;
     }
     /* Update FieldID_tbl and adapt embedded enemy model route lists to target field. */
@@ -2174,7 +2182,40 @@ static bool swap_field_assets(RbGame *g, RbEncounter *enc, Buf *mod, uint32_t ta
         free(nwords); free(tbuf); return false;
     }
     free(nwords);
-    for (uint32_t slot = 0; slot < g2; ++slot) {
+    {
+        RbRes fresh;
+        if (!rb_res_parse(mod->data, mod->size, &fresh)) {
+            free(tbuf); snprintf(error, error_cap, "Cannot parse module after FieldID_tbl"); return false;
+        }
+        enc->res = fresh;
+    }
+    /* Field BGM defaults follow the destination field; an explicit user BGM
+     * edit is applied later in apply_clone_reference_defaults and overrides
+     * this copy. */
+    {
+        unsigned bnum = 0;
+        uint32_t *bw = load_group5_words(g, &tres, "FieldBgm_tbl", &bnum, error, error_cap);
+        if (bw) {
+            if (!patch_group5_words(mod, enc, "FieldBgm_tbl", bw, bnum, error, error_cap)) {
+                free(bw); free(tbuf); return false;
+            }
+            free(bw);
+            RbRes fresh;
+            if (!rb_res_parse(mod->data, mod->size, &fresh)) {
+                free(tbuf); snprintf(error, error_cap, "Cannot parse module after FieldBgm_tbl"); return false;
+            }
+            enc->res = fresh;
+        }
+    }
+    /* Adapt only models referenced by the current class roster; unreferenced
+     * donor models must not be copied/adapted (and pending imported classes
+     * were already adapted by update_class_resources). */
+    unsigned model_n = 0;
+    uint32_t *model_slots = load_group5_words(g, &enc->res, "EnemyList_tbl", &model_n, error, error_cap);
+    if (!model_slots) { free(tbuf); return false; }
+    for (unsigned mi = 0; mi < model_n; ++mi) {
+        uint32_t slot = model_slots[mi];
+        if (slot >= g2) continue; /* pending appended class entry */
         RbEntry me; char ml[160];
         if (!rb_res_get_entry(&enc->res, 0, 2, slot, &me)) continue;
         if (!rb_res_label(&enc->res, &me, ml, sizeof(ml))) continue;
@@ -2183,18 +2224,24 @@ static bool swap_field_assets(RbGame *g, RbEncounter *enc, Buf *mod, uint32_t ta
         uint8_t *md = read_res_payload(g, &enc->res, &me, &msz);
         if (!md) continue;
         if (!adapt_model_to_field(g, &md, &msz, ml, target_field, error, error_cap)) {
-            free(md); free(tbuf); return false;
+            free(md); free(model_slots); free(tbuf); return false;
         }
-        if (!buf_pad(mod, 16)) { free(md); free(tbuf); snprintf(error, error_cap, "Out of memory"); return false; }
+        if (!buf_pad(mod, 16)) { free(md); free(model_slots); free(tbuf); snprintf(error, error_cap, "Out of memory"); return false; }
         uint32_t at = (uint32_t)mod->size;
-        if (!buf_append(mod, md, msz)) { free(md); free(tbuf); snprintf(error, error_cap, "Out of memory"); return false; }
+        if (!buf_append(mod, md, msz)) { free(md); free(model_slots); free(tbuf); snprintf(error, error_cap, "Out of memory"); return false; }
         free(md);
-        if (!rb_res_patch_slot_all(mod->data, &enc->res, 2, slot, (12u << 28) | at,
-                                   (uint32_t)msz, (uint32_t)msz)) {
-            free(tbuf); snprintf(error, error_cap, "Cannot patch field model %s", ml); return false;
+        RbRes fresh;
+        if (!rb_res_parse(mod->data, mod->size, &fresh)) {
+            free(model_slots); free(tbuf); snprintf(error, error_cap, "Cannot parse module after field model %s", ml); return false;
         }
+        if (!rb_res_patch_slot_all(mod->data, &fresh, 2, slot, (12u << 28) | at,
+                                   (uint32_t)msz, (uint32_t)msz)) {
+            free(model_slots); free(tbuf); snprintf(error, error_cap, "Cannot patch field model %s", ml); return false;
+        }
+        enc->res = fresh;
         *changed = true;
     }
+    free(model_slots);
     free(tbuf);
     return true;
 }
@@ -2293,6 +2340,44 @@ static bool update_class_resources(RbGame *g, RbEncounter *enc, Buf *mod, const 
         if (!patch_group5_words(mod, enc, "EnemyList_tbl", new_model, plan->new_count, error, error_cap) ||
             !patch_group5_words(mod, enc, "Smi_tbl", new_smi, plan->new_count, error, error_cap)) ok = false;
         else arrays_patched = true;
+    }
+    if (ok) {
+        /* Retire old model/Smi entries that are no longer in the roster.
+         * The game scans group-2 resources, so leaving a donor-field model
+         * active can load it against the destination field. Keep expanded
+         * nonzero (the loader asserts if a names_ptr==0 group-2 entry has a
+         * zero expanded size) and clear the name pointer so it is marked
+         * unused like the stock g2:0 placeholder. */
+        RbRes fresh;
+        if (!rb_res_parse(mod->data, mod->size, &fresh)) ok = false;
+        else {
+            enc->res = fresh;
+            uint8_t *used = calloc(group2_count ? group2_count : 1, 1);
+            if (!used) ok = false;
+            else {
+                for (unsigned i = 0; i < plan->new_count; ++i) {
+                    if (new_model[i] < group2_count) used[new_model[i]] = 1;
+                    if (new_smi[i] < group2_count) used[new_smi[i]] = 1;
+                }
+                for (unsigned pass = 0; pass < 2 && ok; ++pass) {
+                    const uint32_t *old = pass ? t_smi : t_model;
+                    unsigned old_n = pass ? t_smi_n : t_model_n;
+                    for (unsigned i = 0; i < old_n && ok; ++i) {
+                        uint32_t slot = old[i];
+                        if (slot >= group2_count || used[slot]) continue;
+                        RbEntry re;
+                        if (!rb_res_get_entry(&enc->res, 0, 2, slot, &re)) continue;
+                        uint32_t expanded = rd32g(enc->res.data + re.toc_off + 28);
+                        if (!expanded) expanded = 1;
+                        for (uint32_t off = 0; off < 32; off += 4)
+                            wr32g(mod->data + re.toc_off + off, 0);
+                        wr32g(mod->data + re.toc_off + 28, expanded);
+                    }
+                }
+                free(used);
+            }
+        }
+        if (ok) { *changed = true; }
     }
     (void)arrays_patched;
     free(t_model); free(t_smi); free(new_model); free(new_smi);
@@ -3620,7 +3705,7 @@ static bool lsd_str_build(const uint8_t *orig, size_t orig_size,
 static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
 {
     const uint8_t *row = NULL;
-    if (id < 30000 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
+    if (id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
     return row[4] == 2 && row[5] == 4 && rd16g(row + 0xf0) == 7;
 }
 /* Rewrite MissionModuleID_tbl in every stored language table while inserting

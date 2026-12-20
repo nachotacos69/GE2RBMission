@@ -27,9 +27,9 @@ def main(root):
         tables = [Kst(g.db.read_entry(g.db.find(lang, 2, 'mission.kst')), 312)
                   for lang in range(3)]
         assert [len(t.rows) for t in tables] == [958, 958, 958]
-        assert all(ident in tables[0].rows for ident in (562, 31299, 31300, 31301))
-        clone_row = tables[0].rows[31299]
-        assert struct.unpack_from('<H', clone_row, 0)[0] == 31299
+        assert all(ident in tables[0].rows for ident in (562, 21313, 21314, 21315))
+        clone_row = tables[0].rows[21313]
+        assert struct.unpack_from('<H', clone_row, 0)[0] == 21313
         assert clone_row[4] == 2 and clone_row[5] == 4
         assert struct.unpack_from('<H', clone_row, 0x08)[0] == 1
         assert struct.unpack_from('<H', clone_row, 0x0a)[0] == 0
@@ -41,53 +41,54 @@ def main(root):
         # New identity/order keys are placed after every stock mission/order/flag.
         assert struct.unpack_from('<H', clone_row, 0x16)[0] == 803
         assert struct.unpack_from('<H', clone_row, 0xe2)[0] == 1604
-        assert max(tables[0].rows) == 31301
+        assert max(tables[0].rows) == 31298
         clone_module_index = struct.unpack_from('<H', clone_row, 0xe0)[0]
         raw_table = g.game.read_entry(g.game.find(0, 5, 'MissionModuleID_tbl'))
         assert len(raw_table) == (722 + 3) * 4
         clone_slot = struct.unpack_from('<I', raw_table, clone_module_index * 4)[0]
         slot_entry = g.game.entries[0][0][clone_slot]
         assert slot_entry.label == '562_Park_Custom01.res'
-        assert tables[0].mission(31299)['title'] == 'Cloned Whetstone'
-        assert tables[1].mission(31299)['title'] == 'Clone de Whetstone'
+        assert tables[0].mission(21313)['title'] == 'Cloned Whetstone'
+        assert tables[1].mission(21313)['title'] == 'Clone de Whetstone'
 
-        # Story clone 31300 (donor 20647) is sanitized like a free mission.
-        story_row = tables[0].rows[31300]
+        # Story clone 21314 (donor 20647) is sanitized like a free mission.
+        story_row = tables[0].rows[21314]
         assert story_row[4] == 2 and story_row[5] == 4 and story_row[7] == 4
         assert struct.unpack_from('<H', story_row, 0x0a)[0] == 0
         assert story_row[0xea] == 0
         assert struct.unpack_from('<H', story_row, 0xf0)[0] == 7
         assert struct.unpack_from('<H', story_row, 0x16)[0] == 804
         assert struct.unpack_from('<H', story_row, 0xe2)[0] == 1605
-        # 31300 clones free mission 20647 directly (no unrelated ref rewrite).
-        story_clone = g.mission_module(31300)
+        # 21314 clones free mission 20647 directly (no unrelated ref rewrite).
+        story_clone = g.mission_module(21314)
         assert story_clone.label.endswith('647_Building_Custom01.res')
         assert struct.unpack('<5I', story_clone.read_entry(story_clone.find(0, 5, 'FieldBgm_tbl'))) == (10, 11, 200, 13, 14)
         assert struct.unpack('<15I', story_clone.read_entry(story_clone.find(0, 5, 'Parameter_tbl'))) == (
             1800, 0, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
-        # Story twin 31301 (donor 31298, free twin 21298) must use free-twin
+        # Story twin 21315 (donor 31298, free twin 21298) must use free-twin
         # strings/flags and keep all three locale TOCs + inline group-5/6
         # tables intact after field swap + class import appends group-2 data.
         for lang in range(3):
-            row = tables[lang].rows[31301]
+            row = tables[lang].rows[21315]
             assert struct.unpack_from('<H', row, 0x0a)[0] == 0
             assert row[0xea] == 0 and struct.unpack_from('<H', row, 0xf0)[0] == 7
             assert row[4] == 2 and row[5] == 4 and row[7] == 54
-            desc = tables[lang].mission(31301)['description']
+            desc = tables[lang].mission(21315)['description']
             if lang == 0:
-                assert tables[lang].mission(31301)['title'] == 'Twin Clean Clone'
+                assert tables[lang].mission(21315)['title'] == 'Twin Clean Clone'
                 assert desc.startswith('A scenario we feared')
             elif lang == 1:
-                assert tables[lang].mission(31301)['title'] == 'Piège déclenché'
+                assert tables[lang].mission(21315)['title'] == 'Piège déclenché'
                 assert desc.startswith('Ce que nous craignions est arrivé')
             else:
-                assert tables[lang].mission(31301)['title'] == 'Tiro por la culata'
+                assert tables[lang].mission(21315)['title'] == 'Tiro por la culata'
                 assert desc.startswith('Ha sucedido lo que nos temíamos')
-        assert struct.unpack_from('<H', tables[0].rows[31301], 0x16)[0] == 805
-        assert struct.unpack_from('<H', tables[0].rows[31301], 0xe2)[0] == 1606
-        twin = g.mission_module(31301)
+        assert struct.unpack_from('<H', tables[0].rows[21315], 0x16)[0] == 805
+        assert struct.unpack_from('<H', tables[0].rows[21315], 0xe2)[0] == 1606
+        twin = g.mission_module(21315)
         assert twin.label.endswith('1298_EDEN_after_Custom01.res')
+        assert any(e.label == 'Field_226.ixo' for e in twin.entries[0][2])
         for lang in range(3):
             assert struct.unpack('<5I', twin.read_entry(twin.find(lang, 5, 'FieldBgm_tbl'))) == (209, 36, 264, 38, 39)
             assert struct.unpack('<I', twin.read_entry(twin.find(lang, 5, 'EventScript_tbl'))) == (0xffffffff,)
@@ -127,7 +128,7 @@ def main(root):
         assert title_db_entry.location >> 28 == 6
         title_db = title.child(title_db_entry)
         title_db_kst = Kst(title_db.read_entry(title_db.find(0, 2, 'mission.kst')), 312)
-        assert len(title_db_kst.rows) == 958 and 31300 in title_db_kst.rows and 31301 in title_db_kst.rows
+        assert len(title_db_kst.rows) == 958 and 21314 in title_db_kst.rows and 21315 in title_db_kst.rows
         for resource, parent in (('god_m001_Title.res', g.menu),
                                  ('god_g001_Demo.res', g.game),
                                  ('god_gx000_mission_viewer.res', g.game),
@@ -140,15 +141,15 @@ def main(root):
                 assert me.location >> 28 == 6, (resource, lang, hex(me.location))
                 assert me.units < me.expanded
             kt = Kst(child.read_entry(child.find(0, 2, 'mission.kst')), 312)
-            assert len(kt.rows) == 958 and 31300 in kt.rows and 31301 in kt.rows, resource
+            assert len(kt.rows) == 958 and 21314 in kt.rows and 21315 in kt.rows, resource
         result_tables = [Kst(g.result.read_entry(g.result.find(lang, 2, 'mission.kst')), 312)
                          for lang in range(3)]
         assert [len(t.rows) for t in result_tables] == [958, 958, 958]
-        assert result_tables[0].mission(31299)['title'] == 'Cloned Whetstone'
-        assert result_tables[1].mission(31299)['title'] == 'Clone de Whetstone'
+        assert result_tables[0].mission(21313)['title'] == 'Cloned Whetstone'
+        assert result_tables[1].mission(21313)['title'] == 'Clone de Whetstone'
 
         donor = g.mission_module(562)
-        clone = g.mission_module(31299)
+        clone = g.mission_module(21313)
         assert donor.label.endswith('562_Park_NormalRank01.res')
         assert clone.label.endswith('562_Park_Custom01.res')
         assert donor.label != clone.label
@@ -170,8 +171,8 @@ def main(root):
         dlc = g.menu.child(next(e for e in g.menu.entries[0][4] if e.label == 'default_dlc.res'))
         for dl in range(3):
             ext = Tr2(dlc.read_entry(next(e for e in dlc.entries[dl][2] if e.label == 'mission_dlc_ext.tr2')), 'mission_dlc_ext')
-            assert 31299 in ext.ids and 31300 in ext.ids and 31301 in ext.ids
-            for cid in (31299, 31300, 31301):
+            assert 21313 in ext.ids and 21314 in ext.ids and 21315 in ext.ids
+            for cid in (21313, 21314, 21315):
                 assert ext.cell_by_id('mission_dlc_ext_version', cid) == b'\x04\x00\x00\x00'
                 assert ext.cell_by_id('mission_dlc_ext_type', cid) == b'\x07'
         for lang in range(3):
@@ -291,7 +292,7 @@ def main(root):
         assert atk562.cell_by_id('en_atk_slash', 6362)[0] == 9
         custom_article = struct.unpack_from('<H', clone_row, 0xec)[0]
         assert custom_article > 0 and struct.unpack_from('<H', clone_row, 0xee)[0] == 0
-        assert struct.unpack_from('<HH', result_tables[0].rows[31299], 0xec) == (custom_article, 0)
+        assert struct.unpack_from('<HH', result_tables[0].rows[21313], 0xec) == (custom_article, 0)
         for lang in range(3):
             art = Kst(g.menu.read_entry(g.menu.find(lang, 4, 'article_nodbg.kst')))
             assert custom_article in art.rows

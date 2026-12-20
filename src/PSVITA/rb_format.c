@@ -356,6 +356,65 @@ bool rb_res_rename_slot_all(uint8_t *data, const RbRes *res, int group, uint32_t
     if (!any) snprintf(error, error_cap, "No resource name slot found to rename");
     return any;
 }
+bool rb_res_rename_label(uint8_t *data, const RbRes *res, const char *old_label,
+                         const char *new_label, char *error, size_t error_cap)
+{
+    if (!data || !res || !old_label || !new_label) return false;
+    const char *od = strrchr(old_label, '.');
+    const char *nd = strrchr(new_label, '.');
+    if (!od || !nd) return rb_res_rewrite_names(data, res, old_label, new_label, error, error_cap);
+    size_t oa = (size_t)(od - old_label), ob = strlen(od + 1);
+    size_t na = (size_t)(nd - new_label), nb = strlen(nd + 1);
+    if (na > oa || nb > ob) {
+        snprintf(error, error_cap, "Replacement resource label is too long");
+        return false;
+    }
+    uint32_t tables = res->shared ? 1 : res->stored_tables;
+    bool changed = false;
+    for (uint32_t ti = 0; ti < tables; ++ti) {
+        uint32_t base = res->table_off[ti];
+        if (base + 0x40 > res->data_start) continue;
+        for (int g = 0; g < 8; ++g) {
+            uint32_t dir = rd32(res->data + base + (uint32_t)g * 8);
+            uint32_t count = rd32(res->data + base + (uint32_t)g * 8 + 4);
+            for (uint32_t slot = 0; slot < count; ++slot) {
+                uint32_t toc = dir + slot * 32;
+                if (toc + 32 > res->data_start) continue;
+                uint32_t names_ptr = rd32(res->data + toc + 8);
+                uint32_t parts = rd32(res->data + toc + 12);
+                if (parts < 2 || names_ptr + 8 > res->data_start) continue;
+                uint32_t ptrs[2] = { rd32(res->data + names_ptr),
+                                     rd32(res->data + names_ptr + 4) };
+                if (ptrs[0] >= res->data_start || ptrs[1] >= res->data_start) continue;
+                size_t lens[2] = {0, 0};
+                for (int k = 0; k < 2; ++k) {
+                    while (ptrs[k] + lens[k] < res->data_start &&
+                           data[ptrs[k] + lens[k]]) ++lens[k];
+                    if (ptrs[k] + lens[k] >= res->data_start) { lens[k] = (size_t)-1; break; }
+                }
+                if (lens[0] == (size_t)-1 || lens[1] == (size_t)-1) continue;
+                if (lens[0] != oa || lens[1] != ob ||
+                    memcmp(data + ptrs[0], old_label, oa) ||
+                    memcmp(data + ptrs[1], od + 1, ob)) continue;
+                size_t old_cap[2] = {lens[0], lens[1]};
+                const char *ns[2] = { new_label, nd + 1 };
+                size_t nl[2] = { na, nb };
+                for (int k = 0; k < 2; ++k) {
+                    memcpy(data + ptrs[k], ns[k], nl[k]);
+                    memset(data + ptrs[k] + nl[k], 0, old_cap[k] - nl[k] + 1);
+                }
+                changed = true;
+                if (res->shared) break;
+            }
+        }
+        if (res->shared && changed) break;
+    }
+    if (!changed) {
+        snprintf(error, error_cap, "Resource label not found in module directory");
+        return false;
+    }
+    return true;
+}
 bool rb_res_rewrite_names(uint8_t *data, const RbRes *res, const char *old_text,
                           const char *new_text, char *error, size_t error_cap)
 {
@@ -559,7 +618,7 @@ static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
 static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
 {
     const uint8_t *row = NULL;
-    if (id < 30000 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
+    if (id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
     return row[4] == 2 && row[5] == 4 && rd16(row + 0xf0) == 7;
 }
 /* PCSE00789 stores a story-mission version and a free-mission version for
@@ -630,8 +689,8 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     int clone_n = 0;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (!edits[i].is_clone) continue;
-        if (edits[i].id < 30000 || edits[i].id > 39999) {
-            snprintf(error, error_cap, "Clone ID %u is outside the supported 30000..39999 mission range", edits[i].id);
+        if (edits[i].id < 20000 || edits[i].id >= 30000) {
+            snprintf(error, error_cap, "Clone ID %u is outside the supported 20000..29999 free-mission range", edits[i].id);
             return false;
         }
         bool exists = false;

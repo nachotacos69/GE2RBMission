@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.15"
+#define BUILD_VERSION "00.16"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -162,8 +162,9 @@ static bool catalog_is_stale_custom_clone(const RcMission *m)
 {
     /* Old builds could leave a clone row in the active input tree, and a
      * catalog generated from that tree would otherwise expose it as a stock
-     * mission under Extras > Custom Missions. */
-    return m && m->id >= 30000 && m->type == 2 && m->variant == 4 && m->category == 7;
+     * mission under Extras > Custom Missions. Custom clones use the free
+     * mission 20000..29999 range (old builds used 30000+). */
+    return m && m->type == 2 && m->variant == 4 && m->category == 7;
 }
 static unsigned mission_variant(uint16_t id)
 {
@@ -803,43 +804,72 @@ static void load_project(void)
             if (cm) edits[i].reserved[0] = cm->category;
         }
     }
-    /* Clone IDs must sort after the last stock mission index (31299+) so the
-     * game's Mission Order indexing always finds the custom row after all
-     * stock entries. Move old draft slots (30000..31298, hidden 10xxx/20xxx
-     * and duplicate post-max IDs) to the next free post-max IDs. */
-    uint16_t stock_max = catalog_max_mission_id();
+    /* Clone IDs must live in the free-mission 20000..29999 range: the game's
+     * MissionOrder parser (god_5DDF4922) classifies IDs by that range, so a
+     * 30000+ clone is treated as a story mission. Migrate old 30000+ drafts
+     * (and collisions) to the first unused free ID after the highest stock
+     * free mission, preserving survival-chain references. */
+    uint16_t stock_max_free = catalog_max_mission_id();
     uint8_t clone_keep[RB_MAX_EDITS];
+    uint16_t old_ids[RB_MAX_EDITS], new_ids[RB_MAX_EDITS];
     memset(clone_keep, 0, sizeof(clone_keep));
     for (unsigned i = 0; i < edit_count; ++i) {
+        old_ids[i] = edits[i].id; new_ids[i] = edits[i].id;
         if (!edits[i].is_clone) continue;
-        bool valid = edits[i].id > stock_max && edits[i].id <= 39999 &&
+        bool valid = edits[i].id >= 20000 && edits[i].id < 30000 &&
                      !rc_find(&catalog, edits[i].id);
         for (unsigned j = 0; j < i && valid; ++j)
             if (edits[j].is_clone && clone_keep[j] && edits[j].id == edits[i].id) valid = false;
         clone_keep[i] = valid ? 1 : 0;
     }
+    unsigned migrated_clones = 0;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (!edits[i].is_clone || clone_keep[i]) continue;
-        uint32_t start = stock_max >= 30000 ? (uint32_t)stock_max + 1u : 30000u;
+        uint32_t start = stock_max_free >= 20000 && stock_max_free < 29999 ?
+                         (uint32_t)stock_max_free + 1u : 20000u;
         uint16_t old_id = edits[i].id;
         bool moved = false;
-        for (uint32_t cand = start; cand <= 39999u; ++cand) {
-            if (rc_find(&catalog, (uint16_t)cand)) continue;
-            bool taken = false;
-            for (unsigned j = 0; j < edit_count; ++j)
-                if (j != i && edits[j].is_clone && clone_keep[j] && edits[j].id == cand) {
-                    taken = true; break;
+        for (uint32_t pass = 0; pass < 2 && !moved; ++pass) {
+            uint32_t from = pass ? 20000u : start;
+            uint32_t to = pass ? start : 30000u;
+            for (uint32_t cand = from; cand < to; ++cand) {
+                if (rc_find(&catalog, (uint16_t)cand)) continue;
+                bool taken = false;
+                for (unsigned j = 0; j < edit_count; ++j) {
+                    if (j == i || !edits[j].is_clone) continue;
+                    uint16_t jid = (j < i) ? new_ids[j] : edits[j].id;
+                    if (jid == cand) { taken = true; break; }
                 }
-            if (taken) continue;
-            edits[i].id = (uint16_t)cand;
-            clone_keep[i] = 1;
-            moved = true;
-            migrated = true;
-            log_write("Migrated custom clone ID %u to post-stock slot %u (stock max %u)",
-                      old_id, cand, stock_max);
-            break;
+                if (taken) continue;
+                edits[i].id = (uint16_t)cand;
+                new_ids[i] = (uint16_t)cand;
+                clone_keep[i] = 1;
+                moved = true;
+                migrated = true;
+                ++migrated_clones;
+                log_write("Migrated custom clone ID %u to free-mission slot %u (stock free max %u)",
+                          old_id, cand, stock_max_free);
+                break;
+            }
         }
-        if (!moved) log_warn("No free post-stock clone slot for draft ID %u", old_id);
+        if (!moved) log_warn("No free 20000..29999 clone slot for draft ID %u", old_id);
+        old_ids[i] = old_id;
+    }
+    if (migrated_clones) {
+        /* Update every survival chain / phase reference to the remapped IDs. */
+        for (unsigned i = 0; i < edit_count; ++i) {
+            if (!edits[i].is_clone && !edits[i].survival_dirty) continue;
+            for (int k = 0; k < 7; ++k) {
+                uint16_t p = edits[i].survival_phases[k];
+                if (!p) continue;
+                for (unsigned j = 0; j < edit_count; ++j) {
+                    if (old_ids[j] != new_ids[j] && old_ids[j] == p) {
+                        edits[i].survival_phases[k] = new_ids[j];
+                        break;
+                    }
+                }
+            }
+        }
     }
     if (migrated) save_project();
     log_write("Loaded %u saved mission drafts", edit_count);
@@ -865,29 +895,35 @@ static bool ensure_game(char *err, size_t errcap)
 }
 static uint16_t catalog_max_mission_id(void)
 {
+    /* Highest stock free-mission ID in the catalog (20000..29999). */
     uint16_t max_id = 0;
-    for (unsigned i = 0; i < catalog.count; ++i)
-        if (!catalog_is_stale_custom_clone(&catalog.items[i]) && catalog.items[i].id > max_id)
-            max_id = catalog.items[i].id;
+    for (unsigned i = 0; i < catalog.count; ++i) {
+        const RcMission *m = &catalog.items[i];
+        if (catalog_is_stale_custom_clone(m)) continue;
+        if (m->id >= 20000 && m->id < 30000 && m->id > max_id) max_id = m->id;
+    }
     return max_id;
 }
 static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out)
 {
     (void)donor;
     uint32_t max_stock = catalog_max_mission_id();
-    /* Custom clones must sort after every stock mission. Mission Order uses
-     * the stock mission index range up to the last KST row (31298 in PCSE
-     * 01.01); allocating 31299+ keeps the new row after the final stock entry
-     * instead of dropping it into an arbitrary vacant 30xxx hole. The KST
-     * bitmap is extended automatically if the clone count passes the current
-     * last page. */
-    uint32_t start = max_stock >= 30000 ? (uint32_t)max_stock + 1u : 30000u;
-    for (uint32_t cand = start; cand <= 39999u; ++cand) {
-        if (rc_find(&catalog, (uint16_t)cand)) continue;
-        RbEdit *existing = find_edit((uint16_t)cand);
-        if (existing && (uint16_t)cand != skip_id) continue;
-        *out = (uint16_t)cand;
-        return true;
+    /* Custom clones must stay in the game's free-mission ID range
+     * (20000..29999) so MissionOrder's god_5DDF4922() check classifies them
+     * as free/custom rather than story. Prefer IDs above the highest stock
+     * free mission, then fall back to unused gaps. */
+    uint32_t start = max_stock >= 20000 && max_stock < 29999 ?
+                     (uint32_t)max_stock + 1u : 20000u;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        uint32_t from = pass ? 20000u : start;
+        uint32_t to = pass ? start : 30000u;
+        for (uint32_t cand = from; cand < to; ++cand) {
+            if (rc_find(&catalog, (uint16_t)cand)) continue;
+            RbEdit *existing = find_edit((uint16_t)cand);
+            if (existing && (uint16_t)cand != skip_id) continue;
+            *out = (uint16_t)cand;
+            return true;
+        }
     }
     return false;
 }
