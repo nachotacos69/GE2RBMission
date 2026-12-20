@@ -577,6 +577,10 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     int new_n = n;
     for (unsigned i = 0; i < edit_count; ++i) {
         if (!edits[i].is_clone) continue;
+        if (edits[i].id < 30000 || edits[i].id > 39999) {
+            snprintf(error, error_cap, "Clone ID %u is outside the supported 30000..39999 mission range", edits[i].id);
+            return false;
+        }
         bool exists = false;
         for (int k = 0; k < n; ++k) if (ids[k] == edits[i].id) exists = true;
         if (exists) { snprintf(error, error_cap, "Clone ID %u already exists", edits[i].id); return false; }

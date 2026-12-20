@@ -298,3 +298,24 @@ Updated: 2026-12-20 (build 00.07 continuation session)
   (clone field 13->54 asset swap), `make vita` (VPK 00.07).
 - Next: on-device/Vita3K smoke test of 00.07 (loading bar, Link Support
   Device, reward/icon editors, build of the saved user project), then commit.
+
+## 2026-12-20 editor build 00.08 — live clone ID allocation and timer references
+
+- Clone allocation now checks the live `mission.kst` bitmap in all three
+  locales after opening the game resource chain. It allocates only vacant
+  IDs in 30000..39999 and reserves the ID in the draft before editor entry;
+  stock rows omitted from the display catalog and other drafts are excluded.
+  KST compilation rejects custom IDs outside that range. Build logs record
+  mission ID -> KST module index -> group-0 module slot -> archive identity.
+- `quest_flow.tr2` start, climax and end elapsed timers now display both ticks
+  and seconds at 30 ticks/sec, including the current seconds value in edit
+  prompts and timer-limit errors.
+- Supplied logs: editor log confirms a successful build but did not report the
+  clone identity in 00.07. The supplied Vita3K log contains no custom mission
+  ID/module archive references and shows stock `god_g001_Demo` loading; this
+  does not establish that Vita3K was running the just-built rePatch output.
+  Build 00.08 adds an explicit clone mapping log line to make the next run
+  traceable and verifies the index against the live locale KSTs.
+- Verified: `make vita` (VPK 00.08), format checks against the current
+  956-row live input (955 stock + existing custom ID 30000), host build and
+  host output validation, including rejection of clone ID 29999.

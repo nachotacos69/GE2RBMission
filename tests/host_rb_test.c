@@ -19,6 +19,14 @@ int main(void)
     if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
     uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
     if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
+    RbEdit invalid_clone; memset(&invalid_clone, 0, sizeof(invalid_clone));
+    invalid_clone.id = 29999; invalid_clone.donor = 562; invalid_clone.is_clone = 1;
+    uint16_t invalid_ref[1] = {0};
+    uint8_t *invalid_out[RB_LOCALES] = {0}; size_t invalid_sizes[RB_LOCALES] = {0};
+    if (rb_kst_build(k, &invalid_clone, 1, invalid_ref, NULL, invalid_out, invalid_sizes, err, sizeof(err))) {
+        printf("invalid custom mission ID accepted\n"); return 1;
+    }
+    for (int l = 0; l < RB_LOCALES; ++l) free(invalid_out[l]);
     RbLsdChoice *lsd_choices = NULL; unsigned lsd_count = 0;
     if (!rb_game_lsd_devices(&g, &lsd_choices, &lsd_count, err, sizeof(err)) || lsd_count < 100) {
         printf("lsd list fail: %s\n", err); return 1;

@@ -21,7 +21,11 @@ def main():
         for lang in range(3):
             raw = game.db.read_entry(game.db.find(lang, 2, 'mission.kst'))
             table = Kst(raw, 312)
-            assert len(table.rows) == 955 and table.pool == 302420
+            custom_rows = [ident for ident, row in table.rows.items()
+                           if ident >= 30000 and row[4] == 2 and row[5] == 4
+                           and struct.unpack_from('<H', row, 0xf0)[0] == 7]
+            assert len(table.rows) - len(custom_rows) == 955
+            assert table.pool >= 302420
             tables.append(table)
         assert sorted(tables[0].rows) == sorted(tables[1].rows) == sorted(tables[2].rows)
         titles = [tables[l].mission(560)['title'] for l in range(3)]
@@ -31,7 +35,9 @@ def main():
         assert tables[2].mission(20853)['title'] == 'Baile de dragones'
         for ident in (560, 562, 20853, 31298):
             rows = [tables[l].rows[ident] for l in range(3)]
-            for off in range(0, 292, 4):
+            # Localized variable-pool pointers at +0x11c..+0x134 legitimately
+            # differ between rebuilt locale tables.
+            for off in list(range(0, 0x11c, 4)) + list(range(0x138, 292, 4)):
                 assert rows[0][off:off + 4] == rows[1][off:off + 4] == rows[2][off:off + 4]
         bgm = []
         for lang in range(3):
@@ -45,7 +51,11 @@ def main():
         entry = game.db.find(0, 2, 'mission.kst')
         store, at, size = game.db.extent(entry)
         stored = store.read(at, size)
-        assert is_blz4(stored) and blz4_encode(raw) == stored
+        assert is_blz4(stored)
+        if not custom_rows:
+            assert blz4_encode(raw) == stored
+        else:
+            assert blz4_decode(stored) == raw
         assert hashlib.md5(blz4_decode(stored)).digest() == stored[16:32]
         assert game.menu.link == (0x40135a83, 0x1211d0)
         assert game.game.link == (0x40134c47, 0x6b92b0)
@@ -68,7 +78,8 @@ def main():
             assert index < len(module_table)
             slot = module_table[index]
             label = game.game.entries[0][0][slot].label
-            assert label.startswith(f'{ident % 10000}_'), (ident, label)
+            expected_prefix = f'{ident}_' if ident in custom_rows else f'{ident % 10000}_'
+            assert label.startswith(expected_prefix), (ident, label, expected_prefix)
         # Unused Mission Order category label and data-driven Survival chain fields.
         for lang in range(3):
             text = Tr2(game.game.read_entry(game.game.find(
@@ -101,7 +112,7 @@ def main():
             assert len(table.ids) == 4
             values = [table.cell_by_id('quest_flow_enemy_entry_volume', ident).rstrip(b'\0').decode() for ident in table.ids]
             assert all(v for v in values)
-    print('GE2RB formats passed: 3-language RES tables, blz4 exact roundtrip, 955-row 312-byte KST and 49-row localized TR2.')
+    print('GE2RB formats passed: 3-language RES tables, blz4 integrity, 955 stock KST rows plus valid custom rows, and 49-row localized TR2.')
 
 
 if __name__ == '__main__':

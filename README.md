@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.07` is a standalone PS Vita homebrew editor for the North American
+Build `00.08` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.07.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.08.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -33,7 +33,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.07)
+### Mission Order browser (v00.08)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -54,6 +54,11 @@ The browser follows the in-game Mission Order hierarchy:
 
 Clone rows are type 2/category 7 (`Custom Missions`) so the same clones appear
 under **Extras > Custom Missions** in-game and under **Custom** in the editor.
+Clone IDs are allocated from the live three-locale `mission.kst` bitmap in
+the supported 30000–39999 range. Existing stock rows, hidden catalog rows and
+other saved drafts are treated as occupied; the editor reserves the selected
+vacant ID before opening the new clone draft. The build log records the final
+mission ID, KST module index, module slot and archive identifier.
 
 ### Mission editor
 
@@ -111,7 +116,11 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   private `lsd.tr2` rows, extends `article_nodbg.kst` and `lsd_str.tr2` in all
   three locales, updates both Result and Base `lsd.tr2` copies, and updates the
   mission KST row.
-- **Spawns (`quest_flow.tr2`)**: browse rows, **Cross** edits fields with
+- **Spawns (`quest_flow.tr2`)**: the `start_elapse_time`,
+  `climax_elapse_time`, and `end_elapse_time` fields show raw ticks and a
+  seconds reference at 30 ticks per second (for example `90 ticks (3.00 s)`).
+  The edit prompt shows the current seconds value and accepts ticks; validation
+  reports the equivalent mission timer in seconds. Browse rows, **Cross** edits fields with
   legal choice lists for conditions/states/booleans, an MS_ model-ordered
   spawn-class picker and a `geometry_volume.gmvl` volume picker; timer fields
   are checked against the mission timer. **Triangle** deletes the selected
@@ -204,7 +213,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.07.vpk`, `data/*` (including `missionorder.self` and
+`GE2RBMission-00.08.vpk`, `data/*` (including `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

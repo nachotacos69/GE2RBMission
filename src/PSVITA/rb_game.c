@@ -3563,6 +3563,11 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         clones[clone_count].slot = unused[best].slot;
         clones[clone_count].table_index = (uint16_t)(orig_module_count + clone_count);
         clone_refs[ei] = clones[clone_count].table_index;
+        log_write("Clone index reserved: mission=%u donor=%u kst_module_index=%u module_slot=%u archive=%s",
+                  (unsigned)edits[ei].id, (unsigned)donor_id,
+                  (unsigned)clones[clone_count].table_index,
+                  (unsigned)clones[clone_count].slot,
+                  clones[clone_count].new_ident);
         unused[best] = unused[--unused_count];
         ++clone_count;
     }

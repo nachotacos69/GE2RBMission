@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.07"
+#define BUILD_VERSION "00.08"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -528,17 +528,36 @@ static bool ensure_game(char *err, size_t errcap)
 static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out)
 {
     (void)donor;
-    uint16_t max_id = 0;
-    for (unsigned i = 0; i < catalog.count; ++i) if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
-    /* Mission Order ignores IDs 10000..19999 and accepts 30000..39999 for
-     * non-type-2 missions; stay inside the stock KST bitmap max ID. */
+    RbKst live[RB_LOCALES];
+    uint8_t *data[RB_LOCALES] = {0};
+    size_t sizes[RB_LOCALES] = {0};
+    char err[128] = "";
+    bool have_live = game.opened && rb_game_kst(&game, data, sizes, live, err, sizeof(err));
+    uint16_t max_id = have_live ? (uint16_t)live[0].max_id : 0;
+    if (!have_live)
+        for (unsigned i = 0; i < catalog.count; ++i)
+            if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
+    /* Allocate only IDs in the real KST bitmap, and check every stored locale
+     * so an ID can never shadow a mission missing from the display catalog. */
     for (unsigned cand = 30000; cand <= max_id && cand <= 65535; ++cand) {
-        if (rc_find(&catalog, (uint16_t)cand)) continue;
+        bool occupied = rc_find(&catalog, (uint16_t)cand) != NULL;
+        if (have_live) {
+            for (int l = 0; l < RB_LOCALES; ++l) {
+                const uint8_t *row = NULL;
+                if (!rb_kst_row(&live[l], (uint16_t)cand, &row, NULL)) continue;
+                bool stale_custom = row[4] == 2 && row[5] == 4 &&
+                                    row[0xf0] == 7 && row[0xf1] == 0;
+                if (!stale_custom || (uint16_t)cand != skip_id) occupied = true;
+            }
+        }
+        if (occupied) continue;
         RbEdit *existing = find_edit((uint16_t)cand);
         if (existing && (uint16_t)cand != skip_id) continue;
         *out = (uint16_t)cand;
+        for (int l = 0; l < RB_LOCALES; ++l) free(data[l]);
         return true;
     }
+    for (int l = 0; l < RB_LOCALES; ++l) free(data[l]);
     return false;
 }
 static bool choose_clone_id(uint16_t donor, uint16_t *out)
@@ -1892,6 +1911,14 @@ static const char *quest_col_label(int col)
     return col >= 0 && col < 20 ? labels[col] : "column";
 }
 
+static void format_ticks_seconds(uint32_t ticks, char *out, size_t cap)
+{
+    /* quest_flow timers run at 30 ticks per second. Show hundredths using
+     * integer math so the display is stable across Vita and host builds. */
+    uint32_t hundredths = (ticks % 30u) * 100u / 30u;
+    snprintf(out, cap, "%u ticks (%.2u.%02u s)", ticks, ticks / 30u, hundredths);
+}
+
 static bool choose_value_picker(const char *title, const char *const *labels,
                                 const uint32_t *values, unsigned count,
                                 uint32_t current, uint32_t *out)
@@ -1999,6 +2026,11 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                 uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, c, (uint32_t)row, &len);
                 if (cc) { size_t n = strnlen((const char *)cc, len < 150 ? len : 150); memcpy(value, cc, n); value[n] = 0; }
                 else snprintf(value, sizeof(value), "(not used)");
+            } else if (c == 0 || c == 4 || c == 7) {
+                uint32_t ticks = 0;
+                if (cell_u32(t, c, (uint32_t)row, 0, &ticks))
+                    format_ticks_seconds(ticks, value, sizeof(value));
+                else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
             } else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
             ui_text_box(310, y + 2, 600, 18, 15, ACCENT, value);
         }
@@ -2086,13 +2118,18 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                         uint32_t vals[] = {0,1,2};
                         picked = choose_value_picker("Spawn state", labels, vals, 3, v, &nv);
                     } else {
-                        char ttl[96]; snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
+                        char ttl[120];
+                        if (cur == 0 || cur == 4 || cur == 7) {
+                            char current_time[48];
+                            format_ticks_seconds(v, current_time, sizeof(current_time));
+                            snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks", quest_col_label(cur), row_id, current_time);
+                        } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
                         picked = number_prompt(ttl, v, &nv);
                         if (picked) {
                             uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
                             if ((cur == 0 || cur == 4 || cur == 7) && nv > max_ticks) {
-                                snprintf(status, sizeof(status), "Timer must be 0..%u ticks (%u.%03us)", max_ticks,
-                                         max_ticks / 30, (max_ticks % 30) * 1000 / 30);
+                                snprintf(status, sizeof(status), "Timer must be 0..%u ticks (0..%u seconds).", max_ticks,
+                                         working.time ? working.time : 5999u);
                                 picked = false;
                             } else if (cur == 13 && nv > 16) {
                                 snprintf(status, sizeof(status), "Spawn count must be 0..16"); picked = false;
@@ -2875,11 +2912,20 @@ static void open_editor(uint16_t id, bool clone_new)
         working = *e; working_new = false; working_dirty = false;
     } else if (clone_new) {
         if (!m) { snprintf(status, sizeof(status), "Select a stock mission to clone."); return; }
+        char game_err[160] = "";
+        if (!ensure_game(game_err, sizeof(game_err))) {
+            snprintf(status, sizeof(status), "Cannot check mission ID availability: %.120s", game_err);
+            return;
+        }
         uint16_t new_id = 0;
-        if (!choose_clone_id(id, &new_id)) { snprintf(status, sizeof(status), "No free clone slot for this mission."); return; }
+        if (!choose_clone_id(id, &new_id)) {
+            snprintf(status, sizeof(status), "No vacant custom mission ID fits the game's KST index table.");
+            return;
+        }
         active_clone_donor = (uint16_t)(id % 10000);
         init_edit_from_mission(&working, m, true, new_id);
         working_new = true; working_dirty = true;
+        snprintf(status, sizeof(status), "Reserved vacant custom mission ID %u (donor %u).", new_id, id);
     } else {
         RbEdit *existing = find_edit(id);
         if (existing) { working = *existing; working_new = false; working_dirty = false; }
