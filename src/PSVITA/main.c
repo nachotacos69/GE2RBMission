@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.09"
+#define BUILD_VERSION "00.10"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -54,6 +54,7 @@ static RbGame game;
 static bool game_open_tried;
 static char status[300] = "Choose a mission to begin.";
 static bool controls_ready, done;
+static SceUID main_thread_id;
 static uint32_t input_prev;
 static bool picture_loaded;
 static bool icons_loaded;
@@ -113,6 +114,11 @@ static uint32_t poll_pressed(void)
 static void loading_overlay_cb(void *user, const char *phase, unsigned current, unsigned total)
 {
     (void)user;
+    /* Only the UI thread may submit GL commands. The build worker also runs
+     * encounter/asset loaders which can report load progress; painting the
+     * loading overlay from that worker concurrently with the main thread's
+     * build-progress screen races SceGxm and aborts with a 0x00030004 dump. */
+    if (main_thread_id && sceKernelGetThreadId() != main_thread_id) return;
     ui_begin();
     ui_text_box(28, 14, 900, 32, 23, GOLD, "GOD EATER 2 RAGE BURST — loading");
     ui_text_box(40, 120, 880, 32, 22, TEXT, phase ? phase : "Working...");
@@ -144,6 +150,13 @@ static const char *rank_label(unsigned order, unsigned rank, char *buf, size_t c
     snprintf(buf, cap, "Difficulty %u", rank);
     return buf;
 }
+static bool catalog_is_stale_custom_clone(const RcMission *m)
+{
+    /* Old builds could leave a clone row in the active input tree, and a
+     * catalog generated from that tree would otherwise expose it as a stock
+     * mission under Extras > Custom Missions. */
+    return m && m->id >= 30000 && m->type == 2 && m->variant == 4 && m->category == 7;
+}
 static unsigned order_rank_count(unsigned order, unsigned rank)
 {
     const OrderDef *def = &order_defs[order];
@@ -156,6 +169,7 @@ static unsigned order_rank_count(unsigned order, unsigned rank)
     for (unsigned i = 0; i < catalog.count; ++i) {
         const RcMission *m = catalog.items + i;
         if (m->id >= 10000 && m->id < 20000) continue; /* hidden from Mission Order */
+        if (catalog_is_stale_custom_clone(m)) continue;
         if (m->type != def->type || m->category != rank) continue;
         ++count;
     }
@@ -188,6 +202,7 @@ static void rebuild_visible(void)
         for (unsigned i = 0; i < catalog.count && visible_count < 1024; ++i) {
             const RcMission *m = catalog.items + i;
             if (m->id >= 10000 && m->id < 20000) continue;
+            if (catalog_is_stale_custom_clone(m)) continue;
             if (m->type != def->type || m->category != rank) continue;
             visible_ids[visible_count++] = m->id;
         }
@@ -644,7 +659,8 @@ static uint16_t catalog_max_mission_id(void)
 {
     uint16_t max_id = 0;
     for (unsigned i = 0; i < catalog.count; ++i)
-        if (catalog.items[i].id > max_id) max_id = catalog.items[i].id;
+        if (!catalog_is_stale_custom_clone(&catalog.items[i]) && catalog.items[i].id > max_id)
+            max_id = catalog.items[i].id;
     return max_id;
 }
 static bool choose_clone_id_excluding(uint16_t donor, uint16_t skip_id, uint16_t *out)
@@ -3445,6 +3461,10 @@ static void do_build(void)
     if (!edit_count) { snprintf(status, sizeof(status), "No saved drafts to build. Edit a mission and press Start."); return; }
     char err[220] = "";
     if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
+    /* The worker thread must never repaint the loading overlay; the main
+     * thread owns the build progress screen and all GL state. */
+    rb_game_set_load_progress(NULL, NULL);
+    enemy_db_set_progress(NULL, NULL);
     memset(&build_job, 0, sizeof(build_job));
     build_job.total = 1;
     build_job.cancellable = 1;
@@ -3482,6 +3502,8 @@ static void do_build(void)
         build_job.end_us = (uint64_t)sceKernelGetSystemTimeWide();
         build_job.ok = ok ? 1 : 0;
     }
+    rb_game_set_load_progress(loading_overlay_cb, NULL);
+    enemy_db_set_progress(loading_overlay_cb, NULL);
     if (ok) install_executable_patches();
     unsigned elapsed = (unsigned)((build_job.end_us > build_job.start_us ?
                                    build_job.end_us - build_job.start_us : 0) / 1000000ull);
@@ -3541,6 +3563,7 @@ int main(void)
     } else {
         load_project();
     }
+    main_thread_id = sceKernelGetThreadId();
     ui_init();
     rb_game_set_load_progress(loading_overlay_cb, NULL);
     enemy_db_set_progress(loading_overlay_cb, NULL);

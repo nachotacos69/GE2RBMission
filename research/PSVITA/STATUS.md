@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.09 continuation session)
+Updated: 2026-12-20 (build 00.10 continuation session)
 
 ## Resume here
 
@@ -324,3 +324,26 @@ Updated: 2026-12-20 (build 00.09 continuation session)
   new clone `31299` gets order `1604`, clear `803`, module index `722`), plus
   `tests/test_ge2rb_formats.py` and `make vita` (VPK/data 00.09 published to
   `/storage/emulated/0/GEB_TOOLS/GE2RBMission`).
+
+
+## 2026-12-20 editor build 00.10 — fix build-thread SceGxm crash and stale 30000 catalog row
+
+- Crash analysis of `psp2core-1797763833-...psp2dmp` (gzipped ELF core):
+  faulting main thread PC was inside SceGxm while rendering
+  `ui_compile_progress`; the `ge2rb_build` worker stack showed
+  `loading_overlay_cb` -> `ui_begin`/`ui_present` -> `glDrawArrays` called
+  from `encounter_load_slot`/field-asset caching. Two threads were issuing GL
+  commands simultaneously, producing the SceGxm `Cause 0x00030004` abort.
+  Fix: `loading_overlay_cb` now ignores calls from non-main threads
+  (`sceKernelGetThreadId`), and `do_build` clears both game/enemy load
+  progress callbacks around the worker build and restores them afterwards.
+- Stale `30000` custom mission in the list came from `catalog.vcat` being
+  generated against an already-patched live KST containing the old
+  type 2 / variant 4 / category 7 clone row. `build_catalog` and
+  `build_enemies` now reject stale custom clone rows/modules, and the editor
+  browser `catalog_is_stale_custom_clone` guard hides them even if loading an
+  older catalog. Catalog now has 955 stock rows (31298 max).
+- Verified: host build + `tests/host_validate.py`, `tests/test_ge2rb_formats.py`,
+  catalog generation against both clean and already-patched trees yields 955
+  missions with no custom rows, and `make` publishes 00.10 VPK/data/patch to
+  `/storage/emulated/0/GEB_TOOLS/GE2RBMission`.

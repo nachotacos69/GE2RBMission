@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.09` is a standalone PS Vita homebrew editor for the North American
+Build `00.10` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.09.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.10.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.09)
+### Mission Order browser (v00.10)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -192,6 +192,13 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
 - Expected enemy icon slots come from mission KST row `+0xf8` (count) and
   `+0xf9..+0xfd` (Aragami card frames), displayed with the real `icons.vdb`
   atlas.
+- Stale custom clone rows (type 2 / variant 4 / category 7, IDs 30000+) found
+  in a previously patched input tree are excluded from the generated catalog
+  and enemy DB, and defensively hidden by the editor browser, so old debug
+  clones such as `30000` no longer appear as stock missions.
+- Build worker GL race fixed: load-progress overlay callbacks are suppressed
+  off the main UI thread and disabled during building, preventing concurrent
+  SceGxm frame submissions (the `Cause 0x00030004` crash dump during Build).
 - v00.04 and earlier crash fixes remain: heap-allocated encounter/enemy
   parsers, 1 MiB main-thread stack, safe `copy_stream`, correct clone donor
   lookup, and Result module KST synchronization.
@@ -219,7 +226,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.09.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.10.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
