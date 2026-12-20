@@ -1,6 +1,6 @@
 # GE2RB Vita — session status / handoff
 
-Updated: 2026-12-20 (build 00.11 continuation session)
+Updated: 2026-12-20 (build 00.12 continuation session)
 
 ## Resume here
 
@@ -379,3 +379,33 @@ Updated: 2026-12-20 (build 00.11 continuation session)
   -O2; switched target compile flag to `-Os` (text ~0xd55a0, ~43 KiB spare).
 - Verified: host build validation (adds survival root 567 -> phases 568/569
   category 254 checks), `tests/test_ge2rb_formats.py`, `make` publishes 00.11.
+
+
+## 2026-12-20 editor build 00.12 — preload KST copies, story-clone cleanup, mission-20647 hunt
+
+- Identified the always-repeating City of Mercy mission from the enemy hints
+  `MS_002C_ice / MS_004C_fire / MS_006C_thndr / MS_015N_crocodile`:
+  mission **20647 "Banquet of Beasts"** (field 4 City of Mercy, module
+  `647_Building_NormalRank07.res`).  Root cause of custom missions booting
+  that stock mission / reporting `unable to load mission.kst`: six
+  `mission.kst` copies exist in the active resource chain:
+  `default_db.res`, `god_g998_Result.res`, `god_m001_Title.res` (inline slot
+  19 referenced by its group-5 `PreLoadTr2_Tbl` = 19), `god_g001_Demo.res`,
+  `god_gx000_mission_viewer.res`, plus the Title archive's own
+  `default_db.res` entry pointing at the original package blob. Build 00.12
+  patches all of them (and the Title default_db reference now points at the
+  rebuilt `default_db.res` block).
+- Clone cleanup from story missions: `rb_kst_build` now picks a matching
+  free mission reference (base ID < 10000, same field/category; e.g.
+  20647 -> free mission 651) and copies its free unlock/flag values
+  (`+0x0a`=0xFF, `+0xea`) and support-NPC array (`+0x11c`, 11 entries instead
+  of story mission's 45-character full cast). Clone module build copies the
+  free reference module's `FieldBgm_tbl` (e.g. track 12 instead of story
+  track 200) and `Parameter_tbl` (preserving clone timer and explicit user
+  BGM), after reparsing the live module directory so group-2 enemy additions
+  remain valid. Field-template selection prefers free base missions over
+  story modules.
+- Tests: host validation updated to add story clone 31300 (donor 20647),
+  verify sanitized KST NPC array/BGM/Parameter values, verify Title/Demo/
+  viewer/Result and Title/default_db KST copies all include custom rows, and
+  keep survival/reward/icon/field checks passing. `make` publishes 00.12.

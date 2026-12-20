@@ -561,6 +561,25 @@ static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
     if (id < 30000 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
     return row[4] == 2 && row[5] == 4 && rd16(row + 0xf0) == 7;
 }
+/* Free mission reference used to sanitize clones taken from story missions.
+ * Base free missions live below ID 10000; story/DLC rows live in 20000+ and
+ * carry story-only flags, full story support-NPC lists and story defaults. */
+static uint16_t find_free_reference_id(const RbKst *kst, uint32_t field, uint32_t category,
+                                       uint16_t exclude_id)
+{
+    uint16_t fallback = 0;
+    for (uint32_t r = 0; r < kst->count; ++r) {
+        const uint8_t *row = kst->data + kst->rows_off + (size_t)r * kst->stride;
+        uint16_t id = rd16(row);
+        if (id >= 10000 || id == exclude_id) continue;
+        uint16_t cat = rd16(row + 0xf0);
+        if (cat < 1 || cat > 15) continue;
+        if (row[7] != (uint8_t)field) continue;
+        if (cat == category) return id;
+        if (!fallback) fallback = id;
+    }
+    return fallback;
+}
 bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned edit_count,
                   const uint16_t *clone_module_refs, const uint16_t *lsd_device_overrides,
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
@@ -619,6 +638,17 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
         ids[n++] = clone_ids[k].id;
     }
     qsort(ids, (size_t)n, sizeof(uint16_t), cmp_u16);
+    uint16_t clone_ref_ids[RB_MAX_EDITS];
+    memset(clone_ref_ids, 0, sizeof(clone_ref_ids));
+    for (unsigned i = 0; i < edit_count; ++i) {
+        if (!edits[i].is_clone) continue;
+        const uint8_t *drow = NULL;
+        if (!edits[i].donor || !rb_kst_row(&orig[0], edits[i].donor, &drow, NULL)) continue;
+        uint32_t field = edits[i].meta_dirty ? edits[i].field : drow[7];
+        uint32_t cat = edits[i].reserved[0] && edits[i].reserved[0] <= 15 ?
+                       edits[i].reserved[0] : rd16(drow + 0xf0);
+        clone_ref_ids[i] = find_free_reference_id(&orig[0], field, cat, edits[i].donor);
+    }
     /* Survival chains: phase 1 is the root mission itself; +0x102 stores
      * phase 2..N in order, +0x110 stores their count (max 7) and +0x112 is
      * the survival flag byte.  Linked phase missions become hidden phase
@@ -789,6 +819,10 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 snprintf(error, error_cap, "Missing mission %u in locale %d", source_id, lang);
                 free(b.data); goto fail;
             }
+            const uint8_t *ref_row = NULL;
+            if (ed && ed->is_clone && edit_index >= 0 && clone_ref_ids[edit_index]) {
+                if (!rb_kst_row(src, clone_ref_ids[edit_index], &ref_row, NULL)) ref_row = NULL;
+            }
             uint8_t row[312];
             memcpy(row, src_row, 312);
             wr16(row, id);
@@ -817,10 +851,12 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                 row[5] = 4;
                 row[7] = ed->field;
                 wr16(row + 0x08, 1);
-                wr16(row + 0x0a, 0);
+                wr16(row + 0x0a, ref_row ? rd16(ref_row + 0x0a) : 0x00FF);
                 memset(row + 0x0c, 0, 10);
                 memset(row + 0xbc, 0, 0xdf - 0xbc + 1);
-                row[0xe7] = 0; row[0xe9] = 0; row[0xea] = 0; row[0xeb] = 0;
+                row[0xe7] = 0; row[0xe9] = 0;
+                row[0xea] = ref_row ? ref_row[0xea] : 0;
+                row[0xeb] = 0;
                 memset(row + 0x102, 0, 0x115 - 0x102 + 1);
                 wr16(row + 0xf0, 7);
             }
@@ -887,7 +923,9 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                     }
                     ptr = new_at;
                 } else {
-                    uint32_t old_ptr = rd32(src_row + var_offsets[vi]);
+                    const uint8_t *var_row = src_row;
+                    if (ed && ed->is_clone && vi == 0 && ref_row) var_row = ref_row;
+                    uint32_t old_ptr = rd32(var_row + var_offsets[vi]);
                     if (old_ptr + 2 > src->size) {
                         snprintf(error, error_cap, "Bad KST variable pointer"); free(b.data); goto fail;
                     }

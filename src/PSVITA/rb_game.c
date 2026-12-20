@@ -1937,26 +1937,97 @@ static bool label_is_field_asset(const char *label)
         !strcmp(label, "dig.tr2")) return true;
     return !strncmp(label, "Field_", 6) && strstr(label, ".ixo") != NULL;
 }
+/* Pick a non-story free mission (base ID below 10000) from the same field as
+ * a clean reference for story-mission clones. */
+static uint16_t find_free_reference_mission(const RbKst *kst, uint32_t field,
+                                            uint32_t category, uint16_t exclude_id)
+{
+    if (!kst) return 0;
+    uint16_t field_fallback = 0;
+    for (uint32_t r = 0; r < kst->count; ++r) {
+        const uint8_t *row = kst->data + kst->rows_off + (size_t)r * kst->stride;
+        uint16_t id = rd16g(row);
+        if (id >= 10000 || id == exclude_id) continue;
+        uint16_t cat = rd16g(row + 0xf0);
+        if (cat < 1 || cat > 15) continue;
+        if (row[7] != (uint8_t)field) continue;
+        if (cat == category) return id;
+        if (!field_fallback) field_fallback = id;
+    }
+    return field_fallback;
+}
+
+static bool apply_clone_reference_defaults(RbGame *g, const RbKst *kst,
+                                           const uint32_t *module_words,
+                                           uint32_t module_count, const RbEdit *ed,
+                                           RbEncounter *enc, Buf *mod,
+                                           char *error, size_t error_cap)
+{
+    if (!g || !kst || !module_words || !ed || !ed->is_clone) return true;
+    uint16_t donor_id = ed->donor ? ed->donor : ed->id;
+    const uint8_t *donor_row = NULL;
+    if (!donor_id || !rb_kst_row(kst, donor_id, &donor_row, NULL)) return true;
+    uint32_t field = ed->field ? ed->field : donor_row[7];
+    uint32_t category = (ed->reserved[0] && ed->reserved[0] <= 15) ?
+                        ed->reserved[0] : rd16g(donor_row + 0xf0);
+    uint16_t ref_id = find_free_reference_mission(kst, field, category, donor_id);
+    if (!ref_id) return true;
+    const uint8_t *ref_row = NULL;
+    if (!rb_kst_row(kst, ref_id, &ref_row, NULL)) return true;
+    uint16_t ref_index = rd16g(ref_row + 0xe0);
+    if (ref_index >= module_count) return true;
+    uint32_t ref_slot = module_words[ref_index];
+    uint8_t *ref_buf = NULL; size_t ref_size = 0;
+    char local_err[160] = "";
+    if (!load_module_for_slot(g, ref_slot, &ref_buf, &ref_size, local_err, sizeof(local_err)))
+        return true;
+    RbRes ref_res;
+    if (!rb_res_parse(ref_buf, ref_size, &ref_res)) { free(ref_buf); return true; }
+    /* Story-only defaults live in FieldBgm_tbl (story BGM) and Parameter_tbl
+     * (story mission parameter flags); copy the free-mission reference values
+     * before per-clone edits are applied. */
+    static const char *const reset_tables[] = {"FieldBgm_tbl", "Parameter_tbl"};
+    bool ok = true;
+    for (unsigned ti = 0; ti < sizeof(reset_tables) / sizeof(reset_tables[0]) && ok; ++ti) {
+        const char *tname = reset_tables[ti];
+        if (!strcmp(tname, "FieldBgm_tbl") && ed->bgm_dirty) continue;
+        unsigned rn = 0; char te[128] = "";
+        uint32_t *rw = load_group5_words(g, &ref_res, tname, &rn, te, sizeof(te));
+        if (!rw) continue;
+        if (!strcmp(tname, "Parameter_tbl") && rn >= 1 && ed->time) rw[0] = ed->time;
+        if (!patch_group5_words(mod, enc, tname, rw, rn, error, error_cap)) ok = false;
+        free(rw);
+    }
+    free(ref_buf);
+    return ok;
+}
 static bool find_field_template_slot(RbGame *g, uint32_t field, uint32_t exclude_slot,
                                      uint32_t *slot_out, char *error, size_t cap)
 {
     if (!g_build_kst || !g_build_modules) {
         snprintf(error, cap, "Field template lookup unavailable"); return false;
     }
-    for (uint32_t r = 0; r < g_build_kst->count; ++r) {
-        const uint8_t *row = g_build_kst->data + g_build_kst->rows_off + (size_t)r * g_build_kst->stride;
-        if (row[7] != (uint8_t)field) continue;
-        uint16_t idx = rd16g(row + 0xe0);
-        if (idx >= g_build_module_count) continue;
-        uint32_t slot = g_build_modules[idx];
-        if (slot == exclude_slot) continue;
-        RbEntry me;
-        if (!rb_res_get_entry(&g->game_res, 0, 0, slot, &me)) continue;
-        char label[160];
-        if (!rb_res_label(&g->game_res, &me, label, sizeof(label))) continue;
-        if (strstr(label, "_Custom")) continue;
-        *slot_out = slot;
-        return true;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32_t r = 0; r < g_build_kst->count; ++r) {
+            const uint8_t *row = g_build_kst->data + g_build_kst->rows_off + (size_t)r * g_build_kst->stride;
+            if (row[7] != (uint8_t)field) continue;
+            uint16_t id = rd16g(row);
+            uint16_t cat = rd16g(row + 0xf0);
+            bool free_ref = id < 10000 && cat >= 1 && cat <= 15;
+            if (pass == 0 && !free_ref) continue;
+            if (pass == 1 && free_ref) continue;
+            uint16_t idx = rd16g(row + 0xe0);
+            if (idx >= g_build_module_count) continue;
+            uint32_t slot = g_build_modules[idx];
+            if (slot == exclude_slot) continue;
+            RbEntry me;
+            if (!rb_res_get_entry(&g->game_res, 0, 0, slot, &me)) continue;
+            char label[160];
+            if (!rb_res_label(&g->game_res, &me, label, sizeof(label))) continue;
+            if (strstr(label, "_Custom")) continue;
+            *slot_out = slot;
+            return true;
+        }
     }
     snprintf(error, cap, "No stock module found for field %u", field);
     return false;
@@ -2717,6 +2788,74 @@ static bool ensure_game_buf(Buf *game, RbGame *g)
 {
     if (game->data) return true;
     return buf_append(game, g->game_buf, g->game_size);
+}
+/* Some game modes preload their own copies of mission.kst (notably
+ * god_m001_Title.res, referenced by PreLoadTr2_Tbl) and the Title archive also
+ * carries its own default_db.res reference.  Patch every copy together so the
+ * preloaded database never disagrees with default_db.res (otherwise custom
+ * missions fail to boot or the game falls back to a previously loaded
+ * mission). */
+static bool patch_preloaded_kst_copy(RbGame *g, const RbRes *parent, const char *label,
+                                     uint8_t *const blobs[RB_LOCALES],
+                                     const size_t blob_lens[RB_LOCALES],
+                                     const size_t new_sizes[RB_LOCALES],
+                                     bool repoint_default_db, uint32_t block_db,
+                                     size_t new_db_size, uint8_t **out_data, size_t *out_size,
+                                     char *error, size_t error_cap)
+{
+    RbEntry pe;
+    if (!rb_res_find(parent, 0, 0, label, &pe)) {
+        snprintf(error, error_cap, "%s missing from parent resource", label);
+        return false;
+    }
+    size_t orig_size = 0;
+    uint8_t *orig = read_entry_bytes(g, &pe, &orig_size);
+    if (!orig) { snprintf(error, error_cap, "Cannot read %s", label); return false; }
+    Buf b = {0};
+    if (!buf_append(&b, orig, orig_size)) {
+        free(orig); snprintf(error, error_cap, "Out of memory"); return false;
+    }
+    free(orig);
+    RbRes cr;
+    if (!rb_res_parse(b.data, b.size, &cr)) {
+        free(b.data); snprintf(error, error_cap, "Invalid %s Pres header", label); return false;
+    }
+    uint32_t tables = cr.shared ? 1u : cr.stored_tables;
+    if (!tables || tables > RB_LOCALES) {
+        free(b.data); snprintf(error, error_cap, "Unsupported %s locale tables", label); return false;
+    }
+    RbEntry entries[RB_LOCALES];
+    memset(entries, 0, sizeof(entries));
+    for (uint32_t l = 0; l < tables; ++l) {
+        uint32_t lang = cr.shared ? 0 : l;
+        if (!rb_res_find(&cr, lang, 2, "mission.kst", &entries[l])) {
+            free(b.data); snprintf(error, error_cap, "%s has no mission.kst in locale %u", label, lang);
+            return false;
+        }
+    }
+    for (uint32_t l = 0; l < tables; ++l) {
+        uint32_t lang = cr.shared ? 0 : l;
+        if (!buf_pad(&b, 16)) { free(b.data); snprintf(error, error_cap, "Out of memory"); return false; }
+        uint32_t at = (uint32_t)b.size;
+        if (!buf_append(&b, blobs[lang], blob_lens[lang])) {
+            free(b.data); snprintf(error, error_cap, "Out of memory"); return false;
+        }
+        rb_res_patch(b.data, &entries[l], at, (uint32_t)blob_lens[lang], (uint32_t)new_sizes[lang]);
+    }
+    if (repoint_default_db) {
+        RbRes cr2;
+        if (!rb_res_parse(b.data, b.size, &cr2)) {
+            free(b.data); snprintf(error, error_cap, "Invalid %s Pres header after append", label);
+            return false;
+        }
+        if (!rb_res_patch_all(b.data, &cr2, 4, "default_db.res",
+                              (6u << 28) | block_db, (uint32_t)new_db_size, (uint32_t)new_db_size)) {
+            free(b.data); snprintf(error, error_cap, "%s default_db.res reference missing", label);
+            return false;
+        }
+    }
+    *out_data = b.data; *out_size = b.size;
+    return true;
 }
 
 static bool label_identifier(const char *label, char *out, size_t cap)
@@ -3749,13 +3888,71 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             if (!buf_append(&result, blobs[l], blob_lens[l])) { result_ok = false; break; }
             rb_res_patch(result.data, &result_entries[l], new_at, (uint32_t)blob_lens[l], (uint32_t)new_sizes[l]);
         }
-        for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
         if (!result_ok) {
             free(result.data);
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
             snprintf(message, message_cap, "Cannot rebuild god_g998_Result.res mission.kst"); goto done;
         }
         result_pending = result.data;
         result_pending_size = result.size;
+
+        /* Update preloaded/inline mission.kst copies in Title, Demo and the
+         * mission viewer so every database lookup sees custom rows. */
+        uint8_t *child = NULL; size_t child_size = 0; uint32_t child_block = 0;
+        if (!patch_preloaded_kst_copy(g, &g->menu_res, "god_m001_Title.res",
+                                      blobs, blob_lens, new_sizes, true, block_db, new_db_size,
+                                      &child, &child_size, err, sizeof(err))) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot rebuild god_m001_Title.res mission.kst: %s", err);
+            goto done;
+        }
+        if (!append_patch(patch_out, &append_pos, child, child_size, &child_block)) {
+            free(child); for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot append god_m001_Title.res"); goto done;
+        }
+        free(child); child = NULL;
+        if (!menu_copy) {
+            menu_copy = malloc(g->menu_size);
+            if (menu_copy) memcpy(menu_copy, g->menu_buf, g->menu_size);
+        }
+        if (!menu_copy || !rb_res_patch_all(menu_copy, &g->menu_res, 0, "god_m001_Title.res",
+                                            (6u << 28) | child_block, (uint32_t)child_size,
+                                            (uint32_t)child_size)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Cannot relink god_m001_Title.res"); goto done;
+        }
+        menu_changed = true;
+        if (!ensure_game_buf(&game, g)) {
+            for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+            snprintf(message, message_cap, "Out of memory"); goto done;
+        }
+        static const char *const cached_children[] = {
+            "god_g001_Demo.res", "god_gx000_mission_viewer.res"
+        };
+        for (unsigned ci = 0; ci < sizeof(cached_children) / sizeof(cached_children[0]); ++ci) {
+            child = NULL; child_size = 0; child_block = 0;
+            if (!patch_preloaded_kst_copy(g, &g->game_res, cached_children[ci],
+                                          blobs, blob_lens, new_sizes, false, 0, 0,
+                                          &child, &child_size, err, sizeof(err))) {
+                for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+                snprintf(message, message_cap, "Cannot rebuild %s mission.kst: %s",
+                         cached_children[ci], err);
+                goto done;
+            }
+            if (!append_patch(patch_out, &append_pos, child, child_size, &child_block)) {
+                free(child); for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+                snprintf(message, message_cap, "Cannot append %s", cached_children[ci]); goto done;
+            }
+            free(child); child = NULL;
+            if (!rb_res_patch_all(game.data, &g->game_res, 0, cached_children[ci],
+                                  (6u << 28) | child_block, (uint32_t)child_size,
+                                  (uint32_t)child_size)) {
+                for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
+                snprintf(message, message_cap, "Cannot relink %s", cached_children[ci]); goto done;
+            }
+        }
+        game_changed = true;
+        for (int l = 0; l < RB_LOCALES; ++l) free(blobs[l]);
     }
 
     if (kst_changed) ++progress_done;
@@ -4028,6 +4225,17 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         if (!module_apply_edits(g, enc_work, &mod, edits, &member, 1, err, sizeof(err), &changed)) {
             free(mod.data); rb_game_encounter_free(enc_work);
             snprintf(message, message_cap, "%s", err); goto done;
+        }
+        /* module_apply_edits may have appended/relocated group-2 entries;
+         * reparse the live module directory before appending reference edits. */
+        if (!rb_res_parse(mod.data, mod.size, &enc_work->res)) {
+            free(mod.data); rb_game_encounter_free(enc_work);
+            snprintf(message, message_cap, "Cannot parse patched custom module"); goto done;
+        }
+        if (!apply_clone_reference_defaults(g, &docs[0], module_words, orig_module_count,
+                                            ed, enc_work, &mod, err, sizeof(err))) {
+            free(mod.data); rb_game_encounter_free(enc_work);
+            snprintf(message, message_cap, "Clone clean defaults failed: %s", err); goto done;
         }
         rb_game_encounter_free(enc_work);
         uint32_t block_mod = 0;

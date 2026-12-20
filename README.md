@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.11` is a standalone PS Vita homebrew editor for the North American
+Build `00.12` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.11.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.12.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -34,7 +34,7 @@ On Vita3K / a combined decrypted tree, the editor falls back to
 
 ## Controls and features
 
-### Mission Order browser (v00.11)
+### Mission Order browser (v00.12)
 
 The browser follows the in-game Mission Order hierarchy:
 
@@ -161,6 +161,12 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   unique Mission Order key at `+0xe2` (`1604+` clone ordinal; the catalog now
   reads ordering from `+0xe2`, not the clear flag) and a unique save clear
   flag at `+0x16` (`803+` clone ordinal).
+- Story-mission clones are sanitized against a matching free mission
+  reference in the same field/category (base IDs below 10000): the clone uses
+  free-mission unlock/flag defaults (`+0x0a`/`+0xea`), the free mission's
+  support-NPC array at `+0x11c` instead of a story mission's full cast, and
+  the free module's `FieldBgm_tbl`/`Parameter_tbl` defaults (unless the user
+  explicitly edited the clone's BGM, and preserving the clone timer).
 
 ### Build and repack
 
@@ -177,6 +183,13 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   64-bit `sceIoLseek` file descriptors on Vita and 64-bit stdio on host,
   fixing `Cannot parse article_nodbg.kst` in Link Support Devices and
   `Cannot read default_dlc.res from god_menu.res` during build.
+- Copies the rebuilt `mission.kst` into every preloaded/lookup copy:
+  `default_db.res` (Base and the Title archive's `default_db.res`
+  reference), `god_g998_Result.res`, `god_m001_Title.res` (its
+  `PreLoadTr2_Tbl` points at the Title's inline KST slot), `god_g001_Demo.res`
+  and `god_gx000_mission_viewer.res`. Keeping these copies in sync prevents
+  the game from falling back to a previously loaded mission or reporting
+  `unable to load mission.kst`.
 - Rebuilds localized `mission.kst`, `en_base.tr2` (plus display names),
   class tables, roster/model/Smi imports, model route/patrol adaptation,
   `quest_flow.tr2` deletions/remaps, `FieldBgm_tbl`, `source_code_text.tr2`
@@ -238,7 +251,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.11.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.12.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

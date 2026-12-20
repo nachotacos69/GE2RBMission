@@ -26,33 +26,65 @@ def main(root):
     with GameTree(root) as g:
         tables = [Kst(g.db.read_entry(g.db.find(lang, 2, 'mission.kst')), 312)
                   for lang in range(3)]
-        assert [len(t.rows) for t in tables] == [956, 956, 956]
-        assert 562 in tables[0].rows and 31299 in tables[0].rows
+        assert [len(t.rows) for t in tables] == [957, 957, 957]
+        assert 562 in tables[0].rows and 31299 in tables[0].rows and 31300 in tables[0].rows
         clone_row = tables[0].rows[31299]
         assert struct.unpack_from('<H', clone_row, 0)[0] == 31299
         assert clone_row[4] == 2 and clone_row[5] == 4
         assert struct.unpack_from('<H', clone_row, 0x08)[0] == 1
-        assert struct.unpack_from('<H', clone_row, 0x0a)[0] == 0
+        assert struct.unpack_from('<H', clone_row, 0x0a)[0] == 255
         assert clone_row[0x0c:0x16] == bytes(10)
         assert not any(clone_row[0xbc:0xe0])
-        assert clone_row[0xe9] == 0 and clone_row[0xea] == 0
+        assert clone_row[0xe9] == 0 and clone_row[0xea] in (0, 1)
         assert not any(clone_row[0x102:0x116])
         assert struct.unpack_from('<H', clone_row, 0xf0)[0] == 7
         # New identity/order keys are placed after every stock mission/order/flag.
         assert struct.unpack_from('<H', clone_row, 0x16)[0] == 803
         assert struct.unpack_from('<H', clone_row, 0xe2)[0] == 1604
-        assert max(tables[0].rows) == 31299
+        assert max(tables[0].rows) == 31300
         clone_module_index = struct.unpack_from('<H', clone_row, 0xe0)[0]
         raw_table = g.game.read_entry(g.game.find(0, 5, 'MissionModuleID_tbl'))
-        assert len(raw_table) == (722 + 1) * 4
+        assert len(raw_table) == (722 + 2) * 4
         clone_slot = struct.unpack_from('<I', raw_table, clone_module_index * 4)[0]
         slot_entry = g.game.entries[0][0][clone_slot]
         assert slot_entry.label == '31299_Park_Custom01.res'
         assert tables[0].mission(31299)['title'] == 'Cloned Whetstone'
         assert tables[1].mission(31299)['title'] == 'Clone de Whetstone'
+
+        # Story clone 31300 (donor 20647) is sanitized like a free mission.
+        story_row = tables[0].rows[31300]
+        assert story_row[4] == 2 and story_row[5] == 4 and story_row[7] == 4
+        assert struct.unpack_from('<H', story_row, 0x0a)[0] == 255
+        assert struct.unpack_from('<H', story_row, 0xf0)[0] == 7
+        assert struct.unpack_from('<H', story_row, 0x16)[0] == 804
+        assert struct.unpack_from('<H', story_row, 0xe2)[0] == 1605
+        # +0x11c is copied from free mission 651, not story 20647's full cast.
+        npc_ptr = struct.unpack_from('<I', story_row, 0x11c)[0]
+        npc_n = struct.unpack_from('<H', tables[0].data, npc_ptr)[0]
+        npc_list = struct.unpack_from(f'<{npc_n}H', tables[0].data, npc_ptr + 2)
+        assert npc_list == (2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14), npc_list
+        story_clone = g.mission_module(31300)
+        assert story_clone.label.endswith('31300_Building_Custom01.res')
+        assert struct.unpack('<5I', story_clone.read_entry(story_clone.find(0, 5, 'FieldBgm_tbl'))) == (10, 11, 12, 13, 14)
+        assert struct.unpack('<15I', story_clone.read_entry(story_clone.find(0, 5, 'Parameter_tbl'))) == (
+            1800, 4, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 2)
+        # Every preloaded/inline mission.kst copy must match default_db.res.
+        title = g.menu.child(g.menu.find(0, 0, 'god_m001_Title.res'))
+        title_db_entry = title.find(0, 4, 'default_db.res')
+        assert title_db_entry.location >> 28 == 6
+        title_db = title.child(title_db_entry)
+        title_db_kst = Kst(title_db.read_entry(title_db.find(0, 2, 'mission.kst')), 312)
+        assert len(title_db_kst.rows) == 957 and 31300 in title_db_kst.rows
+        for resource, parent in (('god_m001_Title.res', g.menu),
+                                 ('god_g001_Demo.res', g.game),
+                                 ('god_gx000_mission_viewer.res', g.game),
+                                 ('god_g998_Result.res', g.game)):
+            child = parent.child(parent.find(0, 0, resource))
+            kt = Kst(child.read_entry(child.find(0, 2, 'mission.kst')), 312)
+            assert len(kt.rows) == 957 and 31300 in kt.rows, resource
         result_tables = [Kst(g.result.read_entry(g.result.find(lang, 2, 'mission.kst')), 312)
                          for lang in range(3)]
-        assert [len(t.rows) for t in result_tables] == [956, 956, 956]
+        assert [len(t.rows) for t in result_tables] == [957, 957, 957]
         assert result_tables[0].mission(31299)['title'] == 'Cloned Whetstone'
         assert result_tables[1].mission(31299)['title'] == 'Clone de Whetstone'
 
