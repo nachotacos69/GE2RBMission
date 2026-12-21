@@ -196,6 +196,39 @@ int main(void)
     }
     rb_game_encounter_free(pv2); free(pv2);
 
+    /* Deleting every stock quest row via class deletion must show an empty
+     * quest table (not fall back to unfiltered rows), and a new added row
+     * must still be appendable from the empty template. */
+    RbEncounter *pv3 = calloc(1, sizeof(*pv3));
+    RbEdit pv3_edit; memset(&pv3_edit, 0, sizeof(pv3_edit));
+    pv3_edit.id = 562; pv3_edit.class_ops[0] = (RbClassOp){2, 2, 0, 0};
+    pv3_edit.class_ops[1] = (RbClassOp){2, 3, 0, 0}; pv3_edit.class_op_count = 2;
+    if (!pv3 || !rb_game_encounter_load(&g, 562, pv3, err, sizeof(err))) {
+        printf("preview3 load fail: %s\n", err); free(pv3); return 1;
+    }
+    rb_game_encounter_apply_view(pv3, &pv3_edit);
+    if (!pv3->tab[RB_TAB_QUEST_FLOW].present || pv3->tab[RB_TAB_QUEST_FLOW].tr2.count != 0 ||
+        rb_game_quest_next_source_id(pv3) != 5) {
+        printf("empty quest preview mismatch count=%u\n", pv3->tab[RB_TAB_QUEST_FLOW].tr2.count);
+        rb_game_encounter_free(pv3); free(pv3); return 1;
+    }
+    RbQuestRowDef addq3 = addq;
+    addq3.class_id = 1;
+    if (!rb_quest_add_save(&pv3_edit, 5, &addq3)) { printf("pv3 add failed\n"); return 1; }
+    rb_game_encounter_free(pv3);
+    if (!rb_game_encounter_load(&g, 562, pv3, err, sizeof(err))) {
+        printf("preview3 reload fail: %s\n", err); free(pv3); return 1;
+    }
+    rb_game_encounter_apply_view(pv3, &pv3_edit);
+    if (pv3->tab[RB_TAB_QUEST_FLOW].tr2.count != 1 ||
+        rb_tr2_row_index(&pv3->tab[RB_TAB_QUEST_FLOW].tr2, 1) < 0 ||
+        rb_game_quest_source_id(pv3, 1) != 5) {
+        printf("empty quest preview add mismatch count=%u\n",
+               pv3->tab[RB_TAB_QUEST_FLOW].tr2.count);
+        rb_game_encounter_free(pv3); free(pv3); return 1;
+    }
+    rb_game_encounter_free(pv3); free(pv3);
+
     /* Survival mission creation: current mission 567 is phase 1, 568/569 follow. */
     RbEdit *sv = &edits[3];
     sv->id = 567; sv->kst_dirty = 1; sv->survival_dirty = 1; sv->survival_count = 2;

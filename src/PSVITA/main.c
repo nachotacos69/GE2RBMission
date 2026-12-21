@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.22"
+#define BUILD_VERSION "00.23"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -3258,11 +3258,6 @@ static void open_quest_guide(void)
 static bool quest_delete_row(RbEncounter *enc, uint32_t source_id, uint32_t view_id)
 {
     if (!enc || !enc->tab[RB_TAB_QUEST_FLOW].present) return false;
-    RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
-    if (t->count <= 1) {
-        snprintf(status, sizeof(status), "Cannot delete the last remaining spawn row.");
-        return false;
-    }
     RbQuestRowDef qdef;
     bool is_added = rb_quest_add_find(&working, source_id, &qdef);
     char msg[220];
@@ -3338,6 +3333,12 @@ static void open_spawns_screen(void)
                      rd32_local(t, row), goal ? "GOAL" : "    ", cls, cname, num, vol, sc, ec, del);
             ui_text_box(32, y + 6, 542, 24, 15, TEXT, line);
         }
+        if (!t->count) {
+            ui_fill(24, 84, 558, 64, PANEL);
+            ui_text_box(38, 94, 530, 24, 17, GOLD, "No spawn rows remain in this mission.");
+            ui_text_box(38, 120, 530, 22, 14, TEXT,
+                        "Press Select to add a new spawn row, or Square to restore stock rows.");
+        }
         /* Right-side guide panel uses the otherwise vacant half of the screen. */
         ui_fill(596, 70, 340, 396, PANEL);
         ui_text_box(606, 78, 320, 20, 17, GOLD, "QUEST FLOW SHORTCUTS");
@@ -3375,7 +3376,7 @@ static void open_spawns_screen(void)
                 if (sel >= qn) sel = qn ? qn - 1 : 0;
             } else snprintf(status, sizeof(status), "Cannot resolve quest row Q%u in this view.", view_id);
         }
-        if ((p & SCE_CTRL_SELECT) && t->count) {
+        if (p & SCE_CTRL_SELECT) {
             uint32_t new_source = 0;
             if (quest_add_spawn(enc, opts, opt_count, &new_source)) {
                 working.enemy_dirty = 1; working_dirty = true;

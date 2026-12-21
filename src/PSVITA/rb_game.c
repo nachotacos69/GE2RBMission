@@ -1199,13 +1199,20 @@ static bool built_rows_add_quest(BuiltRows *rows, const RbTr2 *t, uint32_t id,
                                  const uint8_t *prereq_states, uint32_t prereq_count,
                                  char *error, size_t error_cap)
 {
-    if (!rows || !t || !q || t->count == 0) {
-        snprintf(error, error_cap, "Cannot add quest row without a donor template row"); return false;
+    if (!rows || !t || !q) {
+        snprintf(error, error_cap, "Cannot add quest row without a table template"); return false;
     }
     if (prereq_count > 6) { snprintf(error, error_cap, "Quest prerequisites exceed six"); return false; }
     uint32_t idx = 0;
-    if (!built_rows_add(rows, id, t, 0, &idx)) {
-        snprintf(error, error_cap, "Cannot allocate quest row"); return false;
+    if (t->count) {
+        if (!built_rows_add(rows, id, t, 0, &idx)) {
+            snprintf(error, error_cap, "Cannot allocate quest row"); return false;
+        }
+    } else {
+        idx = rows->count;
+        if (!built_rows_add_values(rows, id, t->fields, NULL, NULL)) {
+            snprintf(error, error_cap, "Cannot allocate quest row"); return false;
+        }
     }
     BuiltRow *row = &rows->rows[idx];
     int c;
@@ -3591,10 +3598,9 @@ static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, cons
         }
     }
     uint8_t *out = NULL; size_t out_len = 0;
-    uint32_t kept = rows.count;
-    if (ok && kept) ok = built_rows_build(&rows, &t, &out, &out_len);
+    if (ok) ok = built_rows_build(&rows, &t, &out, &out_len);
     built_rows_free(&rows);
-    if (!ok || !kept || !out) {
+    if (!ok || !out) {
         free(out);
         quest_mapping_identity(enc);
         return;

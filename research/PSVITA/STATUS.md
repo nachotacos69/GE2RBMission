@@ -729,3 +729,21 @@ Updated: 2026-12-21 (build 00.16 continuation session)
 - Enabled `-ffunction-sections -fdata-sections` and `--gc-sections` for Vita
   linking so expanded guide strings fit back inside the segment layout.
 - Verified host build/validation, format tests, and `make` publishing 00.22.
+
+## 2026-12-21 editor build 00.23 — fix deletion when every row is filtered out
+
+- Root cause of "delete says deleted but row remains": when class/row deletions
+  left zero quest rows, `preview_filter_quest_flow` treated `!kept` as a failure
+  and restored the original stock table. The UI then showed all original rows
+  again and ignored further deletes. Preview now builds an empty TR2 table from
+  the template columns when all rows are removed (mapping preserves stock source
+  IDs so newly added rows still get safe source IDs). `built_rows_add_quest`
+  supports appending to an empty template.
+- Deletion now also allows removing the final draft row; the spawn list shows
+  an empty-state message and **Select** can add a fresh row even with zero rows
+  (previous code gated add on `t->count`). Added regression for class-deleting
+  all stock quest classes -> 0-row preview -> adding synthetic row -> 1-row
+  preview mapped to view Q1.
+- Verified against user project `/storage/emulated/0/GE2RB/logs/project.bin`
+  (deleted flags 2..6 + 5 deleted classes): preview now reports 0 rows instead
+  of 6. Host validation, format tests, and `make` publishing 00.23 pass.
