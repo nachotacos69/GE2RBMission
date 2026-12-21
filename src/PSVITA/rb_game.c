@@ -403,6 +403,22 @@ void rb_game_encounter_free(RbEncounter *enc)
     for (int k = 0; k < RB_TABLE_COUNT; ++k) free(enc->tab[k].data);
     memset(enc, 0, sizeof(*enc));
 }
+/* geometry_volume.gmvl stores null-separated ASCII names after a binary
+ * header. The last header byte can be printable (for example 'F' or 'E'),
+ * so naive printable-run tokenizing prefixes junk onto the first volume.
+ * Normalize to the two stock name families used by mission entry volumes. */
+static const char *volume_name_start(const char *token)
+{
+    const char *fix = strstr(token, "FIX_Enemy_Entry_");
+    if (fix) return fix;
+    for (const char *p = token; (p = strstr(p, "EP")) != NULL; ++p) {
+        const char *d = p + 2;
+        while (*d >= '0' && *d <= '9') ++d;
+        if (d > p + 2 && !strncmp(d, "_Enemy_Entry_", 13)) return p;
+    }
+    return NULL;
+}
+
 static bool encounter_load_slot(RbGame *g, uint32_t slot, uint16_t mission_id, RbEncounter *out,
                                 char *error, size_t error_cap)
 {
@@ -452,16 +468,29 @@ static bool encounter_load_slot(RbGame *g, uint32_t slot, uint16_t mission_id, R
                 if (c >= 32 && c < 127 && n + 1 < sizeof(token)) token[n++] = (char)c;
                 else {
                     token[n] = 0; n = 0;
-                    if (token[0] && strstr(token, "_Enemy_Entry_") && strncmp(token, "RUN_", 4) != 0) {
+                    const char *name = token[0] ? volume_name_start(token) : NULL;
+                    if (name) {
                         bool dup = false;
-                        for (unsigned v = 0; v < out->volume_count; ++v) if (!strcmp(out->volumes[v], token)) dup = true;
-                        if (!dup && out->volume_count < 48 && strlen(token) < 64)
-                            snprintf(out->volumes[out->volume_count++], 64, "%s", token);
+                        for (unsigned v = 0; v < out->volume_count; ++v)
+                            if (!strcmp(out->volumes[v], name)) dup = true;
+                        if (!dup && out->volume_count < 48 && strlen(name) < 64)
+                            snprintf(out->volumes[out->volume_count++], 64, "%s", name);
                     }
                 }
             }
             free(vdata);
         }
+    }
+    RbEntry pte;
+    if (rb_res_find(&out->res, 0, 5, "Parameter_tbl", &pte)) {
+        size_t psz = 0;
+        uint8_t *pdata = rb_res_read_inline(&out->res, &pte, &psz);
+        if (pdata && psz >= 8) {
+            uint32_t divisor = rd32g(pdata + 4);
+            if (divisor && divisor <= 16 && 48u % divisor == 0)
+                out->reserve_points = 48u / divisor;
+        }
+        free(pdata);
     }
     RbEntry be;
     if (rb_res_find(&out->res, 0, 5, "FieldBgm_tbl", &be)) {
@@ -1129,6 +1158,85 @@ static bool built_rows_build(BuiltRows *b, const RbTr2 *tmpl, uint8_t **out, siz
     return ok;
 }
 
+static const char *const quest_col_names[20] = {
+    "quest_flow_start_elapse_time", "quest_flow_start_condition",
+    "quest_flow_start_reaching_quest_ids", "quest_flow_start_reaching_quest_states",
+    "quest_flow_climax_elapse_time", "quest_flow_climax_condition",
+    "quest_flow_climax_enemy_vitality", "quest_flow_end_elapse_time",
+    "quest_flow_end_condition", "quest_flow_end_enemy_defeat_number",
+    "quest_flow_end_enemy_defeat_family_id", "quest_flow_enemy_entry_delay",
+    "quest_flow_enemy_entry_class_id", "quest_flow_enemy_entry_number",
+    "quest_flow_enemy_entry_volume", "quest_flow_is_mission_goal",
+    "quest_flow_enemy_entry_is_reserve", "quest_flow_is_no_entry_notice",
+    "quest_flow_release_reserve", "quest_flow_enemy_entry_state"
+};
+
+static bool built_row_set(BuiltRow *row, int col, const void *data, uint32_t len)
+{
+    if (!row || col < 0 || col >= RB_TR2_MAX_COLUMNS) return false;
+    uint8_t *copy = NULL;
+    if (len) {
+        copy = malloc(len);
+        if (!copy) return false;
+        memcpy(copy, data, len);
+    }
+    free(row->cell[col]);
+    row->cell[col] = copy;
+    row->len[col] = len;
+    return true;
+}
+
+static bool built_row_set_num(BuiltRow *row, const RbTr2 *t, int col, uint64_t value, unsigned width)
+{
+    if (col < 0 || col >= (int)t->fields) return true;
+    uint8_t bytes[4] = {(uint8_t)value, (uint8_t)(value >> 8),
+                        (uint8_t)(value >> 16), (uint8_t)(value >> 24)};
+    return built_row_set(row, col, bytes, width);
+}
+
+static bool built_rows_add_quest(BuiltRows *rows, const RbTr2 *t, uint32_t id,
+                                 const RbQuestRowDef *q, const uint8_t *prereq_ids,
+                                 const uint8_t *prereq_states, uint32_t prereq_count,
+                                 char *error, size_t error_cap)
+{
+    if (!rows || !t || !q || t->count == 0) {
+        snprintf(error, error_cap, "Cannot add quest row without a donor template row"); return false;
+    }
+    if (prereq_count > 6) { snprintf(error, error_cap, "Quest prerequisites exceed six"); return false; }
+    uint32_t idx = 0;
+    if (!built_rows_add(rows, id, t, 0, &idx)) {
+        snprintf(error, error_cap, "Cannot allocate quest row"); return false;
+    }
+    BuiltRow *row = &rows->rows[idx];
+    int c;
+    #define QCOL(i) rb_tr2_column(t, quest_col_names[i])
+    bool ok = true;
+    c = QCOL(0);
+    ok = ok && built_row_set_num(row, t, c, q->start_time, c >= 0 ? t->col[c].width : 4);
+    c = QCOL(1); ok = ok && built_row_set_num(row, t, c, q->start_cond, c >= 0 ? t->col[c].width : 2);
+    c = QCOL(2); ok = ok && built_row_set(row, c, prereq_ids, prereq_count);
+    c = QCOL(3); ok = ok && built_row_set(row, c, prereq_states, prereq_count);
+    c = QCOL(4); ok = ok && built_row_set_num(row, t, c, q->climax_time, c >= 0 ? t->col[c].width : 4);
+    c = QCOL(5); ok = ok && built_row_set_num(row, t, c, q->climax_cond, c >= 0 ? t->col[c].width : 2);
+    c = QCOL(6); ok = ok && built_row_set_num(row, t, c, q->climax_vitality, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(7); ok = ok && built_row_set_num(row, t, c, q->end_time, c >= 0 ? t->col[c].width : 4);
+    c = QCOL(8); ok = ok && built_row_set_num(row, t, c, q->end_cond, c >= 0 ? t->col[c].width : 2);
+    c = QCOL(9); ok = ok && built_row_set_num(row, t, c, q->defeat_number, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(10); ok = ok && built_row_set_num(row, t, c, q->defeat_family, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(11); ok = ok && built_row_set_num(row, t, c, q->delay, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(12); ok = ok && built_row_set_num(row, t, c, q->class_id, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(13); ok = ok && built_row_set_num(row, t, c, q->number, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(14); ok = ok && built_row_set(row, c, q->volume, (uint32_t)strlen(q->volume) + 1);
+    c = QCOL(15); ok = ok && built_row_set_num(row, t, c, q->goal, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(16); ok = ok && built_row_set_num(row, t, c, q->reserve, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(17); ok = ok && built_row_set_num(row, t, c, q->no_notice, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(18); ok = ok && built_row_set_num(row, t, c, q->release, c >= 0 ? t->col[c].width : 1);
+    c = QCOL(19); ok = ok && built_row_set_num(row, t, c, q->state, c >= 0 ? t->col[c].width : 1);
+    #undef QCOL
+    if (!ok) { snprintf(error, error_cap, "Cannot build quest row cells"); return false; }
+    return true;
+}
+
 static uint8_t *load_class_table(RbGame *g, const RbEncounter *m, int k, int locale,
                                  RbEntry *entry_out, size_t *out_size)
 {
@@ -1664,6 +1772,22 @@ static bool validate_quest_override(const RbEncounter *enc, const RbTr2 *tmpl,
                                     unsigned new_class_count, char *error, size_t error_cap)
 {
     if (o->table != RB_TAB_QUEST_FLOW) return true;
+    if (o->column == RB_QUEST_ADD_COLUMN) {
+        RbQuestRowDef q;
+        if (o->offset != 0 || !o->row || o->row > 255 ||
+            !rb_quest_row_decode(o->value, o->size, &q) || q.id != o->row) {
+            snprintf(error, error_cap, "Invalid synthetic added quest row Q%u", o->row);
+            return false;
+        }
+        return true;
+    }
+    if (o->column == 2 || o->column == 3) {
+        if (o->offset != 0 || o->size < 1 || o->size > 6) {
+            snprintf(error, error_cap, "Quest prerequisite arrays must be 1..6 bytes");
+            return false;
+        }
+        return true;
+    }
     if (o->column == 14) {
         if (o->offset != 0 || o->size < 1 || o->size > RB_OVERRIDE_BYTES ||
             o->value[o->size - 1] != 0 || memchr(o->value, 0, o->size - 1)) {
@@ -1699,7 +1823,7 @@ static bool validate_quest_override(const RbEncounter *enc, const RbTr2 *tmpl,
     const char *name = tmpl->col[o->column].name;
     uint32_t max_ticks = (ed->time ? ed->time : 5999u) * 30u;
     static const unsigned start_cond[] = {0,1,2,4,6};
-    static const unsigned climax_cond[] = {0,1,2};
+    static const unsigned climax_cond[] = {0,1,2,4,6};
     static const unsigned end_cond[] = {1,2,4,8};
     if (!strcmp(name, "quest_flow_start_elapse_time") ||
         !strcmp(name, "quest_flow_climax_elapse_time") ||
@@ -1710,13 +1834,13 @@ static bool validate_quest_override(const RbEncounter *enc, const RbTr2 *tmpl,
     } else if (!strcmp(name, "quest_flow_start_condition")) {
         if (!quest_value_in(v, start_cond, 5)) goto bad_choice;
     } else if (!strcmp(name, "quest_flow_climax_condition")) {
-        if (!quest_value_in(v, climax_cond, 3)) goto bad_choice;
+        if (!quest_value_in(v, climax_cond, 5)) goto bad_choice;
     } else if (!strcmp(name, "quest_flow_end_condition")) {
         if (!quest_value_in(v, end_cond, 4)) goto bad_choice;
     } else if (!strcmp(name, "quest_flow_enemy_entry_delay")) {
         if (v < 1 || v > 6) { snprintf(error, error_cap, "Entry delay must be 1..6"); return false; }
     } else if (!strcmp(name, "quest_flow_enemy_entry_class_id")) {
-        if (v > new_class_count) {
+        if (v < 1 || v > new_class_count) {
             snprintf(error, error_cap, "Spawn class %u is outside the mission roster", v); return false;
         }
     } else if (!strcmp(name, "quest_flow_enemy_entry_number")) {
@@ -1742,7 +1866,56 @@ bad_choice:
     return false;
 }
 
+static void class_entry_info(const RbEncounter *enc, const ClassPlan *plan, DonorSlot *donors,
+                             uint8_t limits[13], uint8_t families[13], unsigned count)
+{
+    memset(limits, 0, 13); memset(families, 0, 13);
+    const RbTr2 *eb = enc->tab[RB_TAB_EN_BASE].present ? &enc->tab[RB_TAB_EN_BASE].tr2 : NULL;
+    for (unsigned i = 0; i < count && i < 13; ++i) {
+        const RbTr2 *base = NULL; uint32_t cls = 0;
+        if (plan->active) {
+            const ClassDest *d = &plan->dest[i];
+            if (d->kind == 1 && donors) {
+                base = donors[i].enc.tab[RB_TAB_EN_BASE].present ? &donors[i].enc.tab[RB_TAB_EN_BASE].tr2 : NULL;
+                cls = d->donor_class;
+            } else if (d->kind == 0) {
+                base = eb; cls = d->old_class;
+            }
+        } else if (eb) {
+            base = eb; cls = (uint32_t)(i + 1);
+        }
+        uint8_t limit = 0, family = 0;
+        if (base) {
+            int row = rb_tr2_row_index(base, cls);
+            if (row >= 0) {
+                int cl = rb_tr2_column(base, "en_base_entry_limit");
+                int cf = rb_tr2_column(base, "en_base_family_id");
+                uint32_t len = 0; const uint8_t *p;
+                if (cl >= 0) { p = rb_tr2_cell(base, cl, (uint32_t)row, &len); if (p && len) limit = p[0]; }
+                if (cf >= 0) { p = rb_tr2_cell(base, cf, (uint32_t)row, &len); if (p && len) family = p[0]; }
+            }
+        }
+        limits[i] = limit; families[i] = family;
+    }
+}
+
+static bool built_row_get_num(const BuiltRow *row, int col, uint32_t width, uint32_t *out)
+{
+    if (!row || col < 0 || col >= RB_TR2_MAX_COLUMNS || row->len[col] < width) return false;
+    uint32_t v = 0;
+    for (uint32_t i = 0; i < width; ++i) v |= (uint32_t)row->cell[col][i] << (8 * i);
+    *out = v;
+    return true;
+}
+
+static bool quest_row_has_id(const BuiltRows *rows, uint32_t id)
+{
+    for (uint32_t i = 0; i < rows->count; ++i) if (rows->rows[i].id == id) return true;
+    return false;
+}
+
 static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const ClassPlan *plan,
+                                   DonorSlot *donors,
                                    const RbEdit *edits, const unsigned *members, unsigned member_count,
                                    bool has_override, char *error, size_t error_cap, bool *changed)
 {
@@ -1762,6 +1935,10 @@ static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const 
     char suffix[64];
     bool localized = table_is_localized(enc, RB_TAB_QUEST_FLOW, suffix, sizeof(suffix));
     int locales = localized ? RB_LOCALES : 1;
+    unsigned class_count = plan->new_count ? plan->new_count : plan->old_count;
+    uint8_t class_limits[13], class_families[13];
+    class_entry_info(enc, plan, donors, class_limits, class_families, class_count);
+    unsigned reserve_points = enc->reserve_points;
     for (int l = 0; l < locales; ++l) {
         RbEntry te; size_t tsz = 0;
         uint8_t *td = load_module_table(g, &enc->res, localized ? (uint32_t)l : 0,
@@ -1778,11 +1955,9 @@ static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const 
         if (!rb_tr2_parse(td, tsz, &t)) {
             free(td); snprintf(error, error_cap, "Cannot parse quest_flow"); return false;
         }
-        int c_cls = rb_tr2_column(&t, "quest_flow_enemy_entry_class_id");
-        int c_req = rb_tr2_column(&t, "quest_flow_start_reaching_quest_ids");
-        int c_st = rb_tr2_column(&t, "quest_flow_start_reaching_quest_states");
-        int c_goal = rb_tr2_column(&t, "quest_flow_is_mission_goal");
-        int c_num = rb_tr2_column(&t, "quest_flow_enemy_entry_number");
+        int qc[20];
+        for (int qi = 0; qi < 20; ++qi) qc[qi] = rb_tr2_column(&t, quest_col_names[qi]);
+        int c_cls = qc[12], c_req = qc[2], c_st = qc[3];
         bool del_ref[256]; memset(del_ref, 0, sizeof(del_ref));
         for (uint32_t r = 0; r < t.count; ++r) {
             uint32_t id = tr2_row_id(&t, r);
@@ -1796,17 +1971,53 @@ static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const 
                     del_ref[id] = true;
             }
         }
+        /* Decode synthetic added rows from all member drafts. */
+        RbQuestRowDef adds[RB_MAX_QUEST_ADDS];
+        uint32_t add_ids[RB_MAX_QUEST_ADDS];
+        unsigned add_n = 0;
+        for (unsigned mi = 0; mi < member_count; ++mi) {
+            const RbEdit *ed = &edits[members[mi]];
+            for (unsigned oi = 0; oi < ed->override_count && oi < RB_MAX_OVERRIDES; ++oi) {
+                const RbOverride *ov = &ed->overrides[oi];
+                if (ov->table != RB_TAB_QUEST_FLOW || ov->column != RB_QUEST_ADD_COLUMN ||
+                    ov->donor_mission || ov->donor_class) continue;
+                uint32_t id = ov->row;
+                if (!id || id > 255) {
+                    snprintf(error, error_cap, "Added quest row ID %u is outside 1..255", id);
+                    free(td); return false;
+                }
+                if (rb_tr2_row_index(&t, id) >= 0) {
+                    snprintf(error, error_cap, "Added quest Q%u collides with an existing row", id);
+                    free(td); return false;
+                }
+                bool dup = false;
+                for (unsigned ai = 0; ai < add_n; ++ai) if (add_ids[ai] == id) dup = true;
+                if (dup) continue;
+                if (add_n >= RB_MAX_QUEST_ADDS) {
+                    snprintf(error, error_cap, "Too many added quest rows"); free(td); return false;
+                }
+                RbQuestRowDef q;
+                if (!rb_quest_row_decode(ov->value, ov->size, &q) || q.id != id) {
+                    snprintf(error, error_cap, "Invalid added quest row Q%u", id); free(td); return false;
+                }
+                adds[add_n] = q; add_ids[add_n++] = id;
+            }
+        }
+        for (unsigned a = 0; a < add_n; ++a)
+            for (unsigned b = a + 1; b < add_n; ++b)
+                if (add_ids[b] < add_ids[a]) {
+                    uint32_t ti = add_ids[a]; add_ids[a] = add_ids[b]; add_ids[b] = ti;
+                    RbQuestRowDef tq = adds[a]; adds[a] = adds[b]; adds[b] = tq;
+                }
+        /* Build final ID map, preserving stock IDs unless rows were removed. */
         uint8_t id_map[256]; memset(id_map, 0, sizeof(id_map));
         bool any_del = false;
-        unsigned next_id = 1;
         for (uint32_t r = 0; r < t.count; ++r) {
             uint32_t id = tr2_row_id(&t, r);
-            if (id < 256 && del_ref[id]) { any_del = true; continue; }
-            uint8_t mapped = (uint8_t)(any_del ? 0 : (id < 256 ? id : 0));
-            id_map[id < 256 ? id : 255] = mapped;
+            if (id < 256 && del_ref[id]) any_del = true;
         }
+        unsigned next_id = 1;
         if (any_del) {
-            memset(id_map, 0, sizeof(id_map));
             for (uint32_t r = 0; r < t.count; ++r) {
                 uint32_t id = tr2_row_id(&t, r);
                 if (id < 256 && del_ref[id]) continue;
@@ -1814,6 +2025,40 @@ static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const 
                 if (id < 256) id_map[id] = (uint8_t)next_id;
                 ++next_id;
             }
+            for (unsigned a = 0; a < add_n; ++a) {
+                if (next_id > 255) { snprintf(error, error_cap, "Too many quest rows"); free(td); return false; }
+                id_map[add_ids[a]] = (uint8_t)next_id++;
+            }
+        } else {
+            for (uint32_t r = 0; r < t.count; ++r) {
+                uint32_t id = tr2_row_id(&t, r);
+                if (id < 256) id_map[id] = (uint8_t)id;
+            }
+            for (unsigned a = 0; a < add_n; ++a) id_map[add_ids[a]] = (uint8_t)add_ids[a];
+        }
+        bool row_overridden[256], row_added[256];
+        uint32_t row_ov_cols[256];
+        memset(row_overridden, 0, sizeof(row_overridden));
+        memset(row_added, 0, sizeof(row_added));
+        memset(row_ov_cols, 0, sizeof(row_ov_cols));
+        for (unsigned mi = 0; mi < member_count; ++mi) {
+            const RbEdit *ed = &edits[members[mi]];
+            for (unsigned oi = 0; oi < ed->override_count && oi < RB_MAX_OVERRIDES; ++oi) {
+                const RbOverride *ov = &ed->overrides[oi];
+                if (ov->table != RB_TAB_QUEST_FLOW || ov->donor_mission || ov->donor_class) continue;
+                if (ov->column == RB_QUEST_ADD_COLUMN) continue;
+                if (ov->row < 256) {
+                    uint32_t mapped = id_map[ov->row];
+                    if (mapped) {
+                        row_overridden[mapped] = true;
+                        if (ov->column < 20) row_ov_cols[mapped] |= 1u << ov->column;
+                    }
+                }
+            }
+        }
+        for (unsigned a = 0; a < add_n; ++a) {
+            uint32_t mapped = id_map[add_ids[a]];
+            if (mapped) row_added[mapped] = true;
         }
         BuiltRows rows; memset(&rows, 0, sizeof(rows));
         bool ok = true;
@@ -1846,29 +2091,225 @@ static bool apply_quest_flow_edits(RbGame *g, RbEncounter *enc, Buf *mod, const 
                     if (!qid) continue;
                     if (qid >= 256) continue;
                     if (del_ref[qid] || !id_map[qid]) continue;
-                    if (any_del) qid = id_map[qid];
+                    qid = id_map[qid];
                     if (qid == new_id) continue;
                     req[n] = (uint8_t)qid; st[n] = row->cell[c_st][k]; ++n;
                 }
-                if (n != row->len[c_req]) {
-                    uint8_t *nr = malloc(n ? n : 1), *ns = malloc(n ? n : 1);
-                    if (!nr || !ns) { free(nr); free(ns); ok = false; break; }
-                    if (n) { memcpy(nr, req, n); memcpy(ns, st, n); }
-                    free(row->cell[c_req]); free(row->cell[c_st]);
-                    row->cell[c_req] = nr; row->len[c_req] = n;
-                    row->cell[c_st] = ns; row->len[c_st] = n;
+                if (n != row->len[c_req] || any_del) {
+                    if (!built_row_set(row, c_req, req, n) || !built_row_set(row, c_st, st, n)) { ok = false; break; }
                 }
             }
-            uint8_t cls = (c_cls >= 0 && row->len[c_cls] >= 1) ? row->cell[c_cls][0] : 0;
-            uint8_t num = (c_num >= 0 && row->len[c_num] >= 1) ? row->cell[c_num][0] : 0;
-            uint8_t goal = (c_goal >= 0 && row->len[c_goal] >= 1) ? row->cell[c_goal][0] : 0;
-            if (cls > plan->new_count) {
-                snprintf(error, error_cap, "Quest row %u spawns class %u outside roster %u",
-                         new_id, cls, plan->new_count);
-                ok = false; break;
+        }
+        /* Append synthetic added rows. */
+        for (unsigned a = 0; a < add_n && ok; ++a) {
+            const RbQuestRowDef *q = &adds[a];
+            uint32_t new_id = id_map[add_ids[a]];
+            if (!new_id) { ok = false; snprintf(error, error_cap, "Added quest row has no destination ID"); break; }
+            uint8_t req[6], st[6]; uint32_t n = 0;
+            for (unsigned k = 0; k < q->prereq_count && k < 6; ++k) {
+                uint32_t qid = q->prereq_ids[k];
+                if (!qid) continue;
+                if (qid >= 256) {
+                    ok = false;
+                    snprintf(error, error_cap, "Added quest Q%u has invalid prerequisite Q%u", add_ids[a], qid);
+                    break;
+                }
+                if (del_ref[qid]) continue;
+                if (!id_map[qid]) {
+                    ok = false;
+                    snprintf(error, error_cap, "Added quest Q%u references missing prerequisite Q%u", add_ids[a], qid);
+                    break;
+                }
+                uint32_t mapped = id_map[qid];
+                if (mapped == new_id) continue;
+                req[n] = (uint8_t)mapped; st[n] = q->prereq_states[k]; ++n;
             }
-            if (goal) ++goal_count;
-            if (cls && num) ++spawn_count;
+            if (!ok) break;
+            if (!built_rows_add_quest(&rows, &t, new_id, q, req, st, n, error, error_cap)) { ok = false; break; }
+        }
+        /* Validate final rows (including added rows and modified inherited rows). */
+        if (ok) {
+            for (uint32_t ri = 0; ri < rows.count && ok; ++ri) {
+                BuiltRow *row = &rows.rows[ri];
+                uint32_t row_id = row->id;
+                uint32_t start = 0, start_t = 0, climax = 0, climax_t = 0, vitality = 0;
+                uint32_t end = 0, end_t = 0, defeat_n = 0, defeat_f = 0;
+                uint32_t delay = 0, cls = 0, num = 0, goal = 0, reserve = 0, release = 0, state = 0, no_notice = 0;
+                built_row_get_num(row, qc[0], 4, &start_t);
+                built_row_get_num(row, qc[1], 2, &start);
+                built_row_get_num(row, qc[4], 4, &climax_t);
+                built_row_get_num(row, qc[5], 2, &climax);
+                built_row_get_num(row, qc[6], 1, &vitality);
+                built_row_get_num(row, qc[7], 4, &end_t);
+                built_row_get_num(row, qc[8], 2, &end);
+                built_row_get_num(row, qc[9], 1, &defeat_n);
+                built_row_get_num(row, qc[10], 1, &defeat_f);
+                built_row_get_num(row, qc[11], 1, &delay);
+                built_row_get_num(row, qc[12], 1, &cls);
+                built_row_get_num(row, qc[13], 1, &num);
+                built_row_get_num(row, qc[15], 1, &goal);
+                built_row_get_num(row, qc[16], 1, &reserve);
+                built_row_get_num(row, qc[17], 1, &no_notice);
+                built_row_get_num(row, qc[18], 1, &release);
+                built_row_get_num(row, qc[19], 1, &state);
+                bool added = row_id < 256 && row_added[row_id];
+                bool touched = added || (row_id < 256 && row_overridden[row_id]);
+                uint32_t ovmask = row_id < 256 ? row_ov_cols[row_id] : 0;
+                if (cls > class_count) {
+                    snprintf(error, error_cap, "Quest row %u spawns class %u outside roster %u",
+                             row_id, cls, class_count); ok = false; break;
+                }
+                if (touched) {
+                    uint32_t disabled = 0;
+                    if (!((start & 2) && !(start & 1))) disabled |= 1u << 0;
+                    if (!((start & 4) && !(start & 1))) disabled |= (1u << 2) | (1u << 3);
+                    if (!((climax & 2) && !(climax & 1))) disabled |= 1u << 4;
+                    if (!((climax & 4) && !(climax & 1))) disabled |= 1u << 6;
+                    if (end != 2) disabled |= 1u << 7;
+                    if (end != 8) disabled |= (1u << 9) | (1u << 10);
+                    if (!reserve_points || !cls || !num) disabled |= 1u << 16;
+                    if (!cls || !num) disabled |= (1u << 17) | (1u << 19);
+                    if (!reserve_points) disabled |= 1u << 18;
+                    for (int ci = 0; ci < 20 && ok; ++ci) {
+                        if (!(disabled & (1u << ci))) continue;
+                        bool has_value = false;
+                        if (ci == 2) has_value = row->len[qc[2]] > 0;
+                        else if (ci == 3) has_value = row->len[qc[3]] > 0;
+                        else {
+                            uint32_t w = t.col[qc[ci]].width;
+                            uint32_t v = 0;
+                            if (w && built_row_get_num(row, qc[ci], w, &v)) has_value = v != 0;
+                        }
+                        if (!has_value) continue;
+                        bool explicit_col = (ovmask & (1u << ci)) != 0;
+                        if (added || explicit_col) {
+                            snprintf(error, error_cap,
+                                     "Quest row %u column %s is inactive under its current condition/entry pool",
+                                     row_id, quest_col_names[ci]);
+                            ok = false; break;
+                        }
+                    }
+                    if (!ok) break;
+                    if ((added || (ovmask & (1u << 12))) && (cls < 1 || cls > class_count)) {
+                        snprintf(error, error_cap, "Quest row %u enemy class %u is outside roster %u",
+                                 row_id, cls, class_count); ok = false; break;
+                    }
+                    if ((added || (ovmask & (1u << 12))) && cls >= 1 && cls <= class_count &&
+                        (class_families[cls - 1] == 113 || class_families[cls - 1] == 118)) {
+                        snprintf(error, error_cap, "Quest row %u uses a linked companion class that cannot spawn alone", row_id);
+                        ok = false; break;
+                    }
+                    if ((added || (ovmask & (1u << 13))) && cls >= 1 && cls <= class_count) {
+                        unsigned lim = class_limits[cls - 1] ? class_limits[cls - 1] : 16;
+                        if (lim > 16) lim = 16;
+                        if (num > lim) {
+                            snprintf(error, error_cap, "Quest row %u spawn count %u exceeds class %u limit %u",
+                                     row_id, num, cls, lim);
+                            ok = false; break;
+                        }
+                    }
+                    uint32_t max_ticks = (edits[members[0]].time ? edits[members[0]].time : 5999u) * 30u;
+                    static const uint32_t sc_ok[] = {0,1,2,4,6};
+                    static const uint32_t cc_ok[] = {0,1,2,4,6};
+                    static const uint32_t ec_ok[] = {1,2,4,8};
+                    bool sc_valid = false, cc_valid = false, ec_valid = false;
+                    for (unsigned k = 0; k < 5; ++k) { if (start == sc_ok[k]) sc_valid = true; if (climax == cc_ok[k]) cc_valid = true; }
+                    for (unsigned k = 0; k < 4; ++k) if (end == ec_ok[k]) ec_valid = true;
+                    if (!sc_valid || !cc_valid || !ec_valid) {
+                        snprintf(error, error_cap, "Quest row %u has an unsupported start/climax/end condition", row_id);
+                        ok = false; break;
+                    }
+                    if (start_t > max_ticks || climax_t > max_ticks || end_t > max_ticks) {
+                        snprintf(error, error_cap, "Quest row %u timer exceeds mission timer", row_id);
+                        ok = false; break;
+                    }
+                    if (vitality > 100 || defeat_n > 127 || state > 2 || goal > 1 || reserve > 1 ||
+                        no_notice > 1 || release > 16) {
+                        snprintf(error, error_cap, "Quest row %u has a value outside its allowed range", row_id);
+                        ok = false; break;
+                    }
+                    if ((added || (ovmask & (1u << 14))) && cls && num) {
+                        uint32_t vlen = row->len[qc[14]];
+                        const uint8_t *vb = row->cell[qc[14]];
+                        if (!vlen || !vb || vb[vlen - 1] != 0 || memchr(vb, 0, vlen - 1)) {
+                            snprintf(error, error_cap, "Quest row %u spawn volume is malformed", row_id);
+                            ok = false; break;
+                        }
+                        if (added && !vb[0]) {
+                            snprintf(error, error_cap, "Added quest row %u needs a spawn entry volume", row_id);
+                            ok = false; break;
+                        }
+                        if (enc->volume_count) {
+                            bool found = false;
+                            for (unsigned vi = 0; vi < enc->volume_count; ++vi)
+                                if (!strcmp((const char *)vb, enc->volumes[vi])) found = true;
+                            if (vb[0] && !found) {
+                                snprintf(error, error_cap, "Quest row %u spawn volume '%s' does not exist in this field",
+                                         row_id, (const char *)vb);
+                                ok = false; break;
+                            }
+                        }
+                    }
+                    if (end == 8) {
+                        bool valid_family = false;
+                        for (unsigned ci = 0; ci < class_count; ++ci)
+                            if (class_families[ci] && class_families[ci] == defeat_f) valid_family = true;
+                        if (!valid_family) {
+                            snprintf(error, error_cap, "Quest row %u quota family %u is not in the enemy roster",
+                                     row_id, defeat_f);
+                            ok = false; break;
+                        }
+                        if (!defeat_n) {
+                            snprintf(error, error_cap, "Quest row %u family quota needs a defeat count", row_id);
+                            ok = false; break;
+                        }
+                    }
+                }
+                if (end == 8 && defeat_f) {
+                    bool valid_family = false;
+                    for (unsigned ci = 0; ci < class_count; ++ci)
+                        if (class_families[ci] && class_families[ci] == defeat_f) valid_family = true;
+                    if (!valid_family) {
+                        snprintf(error, error_cap, "Quest row %u quota family %u is not in the enemy roster",
+                                 row_id, defeat_f);
+                        ok = false; break;
+                    }
+                }
+                if (!delay || delay > 6) {
+                    snprintf(error, error_cap, "Quest row %u entry delay must be 1..6", row_id);
+                    ok = false; break;
+                }
+                if (row->len[qc[2]] != row->len[qc[3]] || row->len[qc[2]] > 6) {
+                    snprintf(error, error_cap, "Quest row %u prerequisite/state arrays disagree", row_id);
+                    ok = false; break;
+                }
+                if ((start == 4 || start == 6) && row->len[qc[2]] == 0) {
+                    snprintf(error, error_cap, "Quest row %u needs at least one prerequisite for its start mode", row_id);
+                    ok = false; break;
+                }
+                for (uint32_t k = 0; k < row->len[qc[2]]; ++k) {
+                    uint32_t qid = row->cell[qc[2]][k], qst = row->cell[qc[3]][k];
+                    if (qst > 4) { snprintf(error, error_cap, "Quest row %u prerequisite state %u is invalid", row_id, qst); ok=false; break; }
+                    if (qid == row_id) { snprintf(error, error_cap, "Quest row %u references itself", row_id); ok=false; break; }
+                    if (qid && (!quest_row_has_id(&rows, qid) || qid > 255)) {
+                        snprintf(error, error_cap, "Quest row %u prerequisite Q%u does not exist", row_id, qid); ok=false; break;
+                    }
+                }
+                if (goal) ++goal_count;
+                if (cls && num) ++spawn_count;
+                if (reserve > 1 || release > 16) {
+                    snprintf(error, error_cap, "Quest row %u reserve flags out of range", row_id);
+                    ok = false; break;
+                }
+                if (reserve && (!reserve_points || !cls || !num)) {
+                    snprintf(error, error_cap, "Quest row %u uses reserved entry without a reserve pool", row_id);
+                    ok = false; break;
+                }
+                if (release && !reserve_points) {
+                    snprintf(error, error_cap, "Quest row %u releases reserve without a reserve pool", row_id);
+                    ok = false; break;
+                }
+            }
         }
         if (ok && rows.count == 0) { snprintf(error, error_cap, "Cannot delete every spawn row"); ok = false; }
         if (ok && !goal_count) { snprintf(error, error_cap, "Mission must keep at least one goal spawn row"); ok = false; }
@@ -2782,7 +3223,7 @@ static bool module_apply_edits(RbGame *g, RbEncounter *enc, Buf *mod, const RbEd
         }
     }
     if (ok && (has_quest_override || has_deleted_quests || plan.has_delete)) {
-        if (!apply_quest_flow_edits(g, enc, mod, &plan, edits, members, member_count,
+        if (!apply_quest_flow_edits(g, enc, mod, &plan, donors, edits, members, member_count,
                                     has_quest_override, error, error_cap, changed)) ok = false;
         class_table_done[RB_TAB_QUEST_FLOW] = true;
     }
@@ -2965,6 +3406,7 @@ static void preview_rebuild_class_table(RbEncounter *enc, const ClassPlan *plan,
 static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, const ClassPlan *plan)
 {
     if (!enc->tab[RB_TAB_QUEST_FLOW].present) return;
+    char err[128] = "";
     RbTr2 t = enc->tab[RB_TAB_QUEST_FLOW].tr2;
     int c_cls = rb_tr2_column(&t, "quest_flow_enemy_entry_class_id");
     int c_req = rb_tr2_column(&t, "quest_flow_start_reaching_quest_ids");
@@ -3013,6 +3455,26 @@ static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, cons
                 row->cell[c_st] = ns; row->len[c_st] = n;
             }
         }
+    }
+    /* Append synthetic added quest rows stored in override column 254. */
+    for (unsigned oi = 0; ok && oi < edit->override_count && oi < RB_MAX_OVERRIDES; ++oi) {
+        const RbOverride *ov = &edit->overrides[oi];
+        if (ov->table != RB_TAB_QUEST_FLOW || ov->column != RB_QUEST_ADD_COLUMN ||
+            ov->donor_mission || ov->donor_class) continue;
+        uint32_t id = ov->row;
+        if (id == 0 || id > 255 || (id < 256 && del_ref[id])) continue;
+        bool exists = false;
+        for (uint32_t r = 0; r < rows.count; ++r) if (rows.rows[r].id == id) exists = true;
+        if (exists) continue;
+        RbQuestRowDef q;
+        if (!rb_quest_row_decode(ov->value, ov->size, &q) || q.id != id) continue;
+        uint8_t ids[6], st[6]; uint32_t n = 0;
+        for (unsigned k = 0; k < q.prereq_count && k < 6; ++k) {
+            uint32_t qid = q.prereq_ids[k];
+            if (!qid || (qid < 256 && del_ref[qid])) continue;
+            ids[n] = (uint8_t)qid; st[n] = q.prereq_states[k]; ++n;
+        }
+        if (!built_rows_add_quest(&rows, &t, id, &q, ids, st, n, err, sizeof(err))) ok = false;
     }
     uint8_t *out = NULL; size_t out_len = 0;
     uint32_t kept = rows.count;
@@ -3079,6 +3541,18 @@ bool rb_game_class_options(RbGame *g, uint16_t module_mission, const RbEdit *edi
             if (ci >= 0) rb_tr2_text(base, ci, (uint32_t)row, o->internal, sizeof(o->internal));
             if (cd >= 0) rb_tr2_text(base, cd, (uint32_t)row, o->display, sizeof(o->display));
             if (cm >= 0) rb_tr2_text(base, cm, (uint32_t)row, o->model, sizeof(o->model));
+            int cf = rb_tr2_column(base, "en_base_family_id");
+            int cl = rb_tr2_column(base, "en_base_entry_limit");
+            uint32_t l = 0;
+            const uint8_t *cb;
+            if (cf >= 0) {
+                cb = rb_tr2_cell(base, cf, (uint32_t)row, &l);
+                if (cb && l >= 1) o->family = cb[0];
+            }
+            if (cl >= 0) {
+                cb = rb_tr2_cell(base, cl, (uint32_t)row, &l);
+                if (cb && l >= 1) o->limit = cb[0];
+            }
             if (!o->internal[0]) snprintf(o->internal, sizeof(o->internal), "%s", o->display);
         }
         ++(*count);
@@ -3126,9 +3600,13 @@ void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit)
         for (unsigned i = 0; i < sizeof(class_tabs) / sizeof(class_tabs[0]); ++i)
             preview_rebuild_class_table(enc, &plan, class_tabs[i]);
     }
-    bool any_del = false;
+    bool any_del = false, any_add = false;
     for (unsigned q = 0; q < 256; ++q) if (edit->deleted_quests[q]) any_del = true;
-    if (any_del || (plan.active && plan.has_delete))
+    for (unsigned i = 0; i < edit->override_count && i < RB_MAX_OVERRIDES; ++i)
+        if (edit->overrides[i].table == RB_TAB_QUEST_FLOW &&
+            edit->overrides[i].column == RB_QUEST_ADD_COLUMN &&
+            !edit->overrides[i].donor_mission && !edit->overrides[i].donor_class) any_add = true;
+    if (any_del || any_add || (plan.active && plan.has_delete))
         preview_filter_quest_flow(enc, edit, &plan);
     if (enc->tab[RB_TAB_EN_BASE].present) {
         RbTr2 *t = &enc->tab[RB_TAB_EN_BASE].tr2;

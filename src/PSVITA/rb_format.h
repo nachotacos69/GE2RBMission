@@ -211,6 +211,33 @@ bool rb_tr2_build_custom(const RbTr2 *orig, uint32_t row_count, const uint32_t *
                          const uint8_t *const *cells, const uint32_t *lens,
                          uint8_t **out, size_t *out_len);
 int rb_table_index(const char *name);
+/* Synthetic quest-flow row stored in one scoped override with column 254.
+ * This keeps project format 07 compatibility while allowing extra spawn rows
+ * (for example Q1 Hannibal and Q2 Caligula) to be added without changing the
+ * stock TR2 table layout. */
+#define RB_QUEST_ADD_COLUMN 254
+#define RB_MAX_QUEST_ADDS 24
+typedef struct {
+    uint32_t id;
+    uint32_t start_time;
+    uint16_t start_cond;
+    uint8_t prereq_count;
+    uint8_t prereq_ids[6], prereq_states[6];
+    uint32_t climax_time;
+    uint16_t climax_cond;
+    uint8_t climax_vitality;
+    uint32_t end_time;
+    uint16_t end_cond;
+    uint8_t defeat_number, defeat_family;
+    uint8_t delay, class_id, number;
+    char volume[64];
+    uint8_t goal, reserve, no_notice, release, state;
+} RbQuestRowDef;
+bool rb_quest_row_encode(const RbQuestRowDef *row, uint8_t *out, size_t cap, size_t *len);
+bool rb_quest_row_decode(const uint8_t *data, size_t len, RbQuestRowDef *row);
+bool rb_quest_add_find(const RbEdit *edit, uint32_t row_id, RbQuestRowDef *out);
+bool rb_quest_add_save(RbEdit *edit, uint32_t row_id, const RbQuestRowDef *row);
+bool rb_quest_add_remove(RbEdit *edit, uint32_t row_id);
 bool rb_override_set(RbEdit *edit, int table, uint32_t row, int column,
                      unsigned offset, const void *value, unsigned size);
 bool rb_override_set_scoped(RbEdit *edit, int table, uint32_t row, int column,

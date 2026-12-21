@@ -628,3 +628,37 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   inline-table layout and field route/stbl assertions), `tests/test_ge2rb_formats.py`,
   user-project rebuild inspections for field 54 (Boss/Zako + 1t5/nil) and field
   17 (duplicate Common + 1t4/nil), and `make` Vita build.
+
+## 2026-12-21 editor build 00.19 — quest-flow row additions and spawn-rule validation
+
+- Added synthetic quest-flow rows stored in existing format-07 override slots
+  (`table=RB_TAB_QUEST_FLOW`, `column=254`, encoded `RbQuestRowDef` blob), so
+  manually added enemy classes can be given their own spawn rows without a
+  project format bump. `rb_tr2_apply_overrides` skips the synthetic marker;
+  build (`apply_quest_flow_edits`) and preview reconstruct added rows, remap
+  prerequisites/row IDs after deletions, and drop deleted prerequisites.
+- Spawns UI: **Select** on the spawn list adds a spawn row for a chosen
+  non-linked enemy class (defaults: goal, count 1, immediate start/climax,
+  defeat-spawn end, first field entry volume) and opens the rule editor;
+  Triangle removes added rows or marks stock rows deleted. Added rows can
+  switch classes (count clamped to class entry limit) and edit volume/rules.
+  Inactive condition/reserve columns are grayed and blocked; changing a
+  condition neutralizes now-inactive overrides. Start prerequisites are edited
+  as a removable six-slot row/state list (raw byte-array overrides via
+  `rb_tr2_rebuild_raw` for inherited rows, blob fields for added rows), with
+  automatic default prerequisite when enabling prerequisite start mode.
+- Build validation now derives reserve pool from `Parameter_tbl` word 1
+  (`48 / divisor`), class family/entry limit from donor/target `en_base`
+  rows, and rejects disabled nonzero fields in added/edited rows, reserve or
+  release without a pool, linked companion classes (113/118), spawn counts
+  over class limits, family quotas outside the roster, missing/mismatched
+  prerequisites, invalid condition/delay/timer values, bad added-row classes
+  and malformed volumes. `geometry_volume.gmvl` scanning normalizes stock
+  `FIX_Enemy_Entry_*`/`EP*_Enemy_Entry_*` names whose binary header byte was
+  printable.
+- Host regressions cover added quest row output (Q5), raw prerequisite array
+  override/remap, exact field volume parsing, reserved-entry rejection,
+  inactive added-row rejection, and over-limit spawn count rejection. Verified
+  `tests/host_rb_test.c` + `tests/host_validate.py`,
+  `tests/test_ge2rb_formats.py`, user-project rebuild, and `make` publishing
+  00.19.

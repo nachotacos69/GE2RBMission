@@ -89,11 +89,19 @@ int main(void)
     rb_override_set(c, RB_TAB_EN_BASE, en.ids[0], 4, 0, chp, 4);
     uint8_t cnum = 1;
     rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 13, 0, &cnum, 1);
+    uint8_t cpre_ids[2] = {4, 5}, cpre_states[2] = {4, 4};
+    rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 2, 0, cpre_ids, 2);
+    rb_override_set(c, RB_TAB_QUEST_FLOW, 1, 3, 0, cpre_states, 2);
     c->lsd_dirty = 1; c->lsd_custom[0] = 1; c->lsd_device[1] = 0;
     for (int i = 0; i < 7; ++i) c->lsd[0].attack[i] = (int16_t)((i < 3) ? (10 * (i + 1)) : 0);
     c->lsd[0].effect_count = 2;
     c->lsd[0].effects[0] = (RbLsdEffect){0, 120, 13, 150, 2, -1, 0, 0, 100, 0};
     c->lsd[0].effects[1] = (RbLsdEffect){300, 60, 12, 170, 2, -1, 4, 0, 75, 0};
+    RbQuestRowDef addq; memset(&addq, 0, sizeof(addq));
+    addq.id = 5; addq.start_cond = 1; addq.climax_cond = 1; addq.end_cond = 4;
+    addq.delay = 1; addq.class_id = 2; addq.number = 1; addq.goal = 1;
+    snprintf(addq.volume, sizeof(addq.volume), "FIX_Enemy_Entry_0002");
+    if (!rb_quest_add_save(c, 5, &addq)) { printf("quest row add save failed\n"); return 1; }
     c->icon_dirty = 1; c->icon_count = 3;
     c->icons[0] = 101; c->icons[1] = 202; c->icons[2] = 0x0304;
     c->enemy_icon_dirty = 1; c->enemy_icon_count = 2;
@@ -124,12 +132,17 @@ int main(void)
     pv_edit.id = 562; pv_edit.enemy_dirty = 1; pv_edit.class_op_count = 1;
     pv_edit.class_ops[0] = (RbClassOp){2, 2, 0, 0};
     pv_edit.deleted_quests[1] = 1;
+    if (!rb_quest_add_save(&pv_edit, 5, &addq)) { printf("preview quest add failed\n"); return 1; }
     if (!pv || !rb_game_encounter_load(&g, 562, pv, err, sizeof(err))) {
         printf("preview load fail: %s\n", err); free(pv); return 1;
     }
     rb_game_encounter_apply_view(pv, &pv_edit);
+    if (!pv->volume_count || strcmp(pv->volumes[0], "FIX_Enemy_Entry_0001") || pv->reserve_points != 0) {
+        printf("volume/reserve parse mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
+    }
     if (!pv->tab[RB_TAB_EN_BASE].present || !pv->tab[RB_TAB_QUEST_FLOW].present ||
-        pv->tab[RB_TAB_EN_BASE].tr2.count != 2 || pv->tab[RB_TAB_QUEST_FLOW].tr2.count != 2) {
+        pv->tab[RB_TAB_EN_BASE].tr2.count != 2 || pv->tab[RB_TAB_QUEST_FLOW].tr2.count != 3 ||
+        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 5) < 0) {
         printf("preview transform mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
     }
     rb_game_encounter_free(pv); free(pv);
@@ -168,6 +181,39 @@ int main(void)
     char msg[256] = "";
     bool ok = rb_game_build(&g, edits, 6, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);
+    if (ok) {
+        char badmsg[256] = "";
+        RbEdit *bad = calloc(1, sizeof(*bad));
+        if (!bad) ok = false;
+        if (ok) {
+            *bad = *c;
+            uint8_t reserve = 1;
+            rb_override_set(bad, RB_TAB_QUEST_FLOW, 1, 16, 0, &reserve, 1);
+            badmsg[0] = 0;
+            if (rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
+                printf("reserve-without-pool build unexpectedly succeeded\n"); ok = false;
+            } else printf("rejected reserve rule: %s\n", badmsg);
+
+            *bad = *c;
+            RbQuestRowDef badq = addq;
+            badq.start_time = 30;
+            if (!rb_quest_add_save(bad, 5, &badq)) ok = false;
+            badmsg[0] = 0;
+            if (ok && rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
+                printf("inactive added-row field unexpectedly built\n"); ok = false;
+            } else if (ok) printf("rejected inactive added rule: %s\n", badmsg);
+
+            *bad = *c;
+            badq = addq;
+            badq.number = 7; /* class 2 entry limit in donor 562 is 6 */
+            if (!rb_quest_add_save(bad, 5, &badq)) ok = false;
+            badmsg[0] = 0;
+            if (ok && rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
+                printf("over-limit spawn count unexpectedly built\n"); ok = false;
+            } else if (ok) printf("rejected over-limit count: %s\n", badmsg);
+        }
+        free(bad);
+    }
     for (int l = 0; l < RB_LOCALES; ++l) free(kdata[l]);
     rb_game_close(&g);
     return ok ? 0 : 1;

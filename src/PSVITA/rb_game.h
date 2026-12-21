@@ -59,6 +59,7 @@ typedef struct {
     char class_model[RB_MAX_ENEMIES][64];
     bool bgm_present;
     uint32_t bgm[5];
+    unsigned reserve_points;  /* 48 / Parameter_tbl[1]; 0 = no reserve pool */
 } RbEncounter;
 
 
@@ -69,6 +70,8 @@ typedef struct {
     char internal[64];
     char display[64];
     char model[64];
+    uint8_t family;
+    uint8_t limit;
 } RbClassOption;
 
 bool rb_game_class_options(RbGame *game, uint16_t module_mission, const RbEdit *edit,

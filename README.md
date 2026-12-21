@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.18` is a standalone PS Vita homebrew editor for the North American
+Build `00.19` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.18.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.19.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -141,15 +141,25 @@ rapid tapping.
   private `lsd.tr2` rows, extends `article_nodbg.kst` and `lsd_str.tr2` in all
   three locales, updates both Result and Base `lsd.tr2` copies, and updates the
   mission KST row.
-- **Spawns (`quest_flow.tr2`)**: browse rows, **Cross** edits fields with
-  legal choice lists for conditions/states/booleans, an MS_ model-ordered
-  spawn-class picker and a `geometry_volume.gmvl` volume picker; timer fields
-  are checked against the mission timer. **Triangle** deletes the selected
-  spawn row (later prerequisite references to it are cleared and remaining
-  rows/prerequisites are renumbered/remapped); **Square** restores explicitly
-  deleted spawn rows. Deleted rows and remapped class IDs are shown in the
-  live preview. Build rejects invalid rule values, missing classes/volumes and
-  missions that would lose every goal/spawn row.
+- **Spawns (`quest_flow.tr2`)**: browse rows, **Select** adds a new spawn row
+  for a chosen enemy class (stored as a format-07-compatible synthetic
+  override, so existing projects remain loadable) and opens its rule editor;
+  **Cross** edits fields with legal choice lists for conditions/states/booleans,
+  an MS_ model-ordered spawn-class picker (linked companion classes 113/118
+  excluded), a roster-family quota picker, a `geometry_volume.gmvl` volume
+  picker, and a prerequisite list editor (add/edit/remove up to six row/state
+  pairs). Timer fields are checked against the mission timer, entry delays are
+  1..6 (0/30/60/120/180/300 s), and spawn counts are limited by the selected
+  class `en_base_entry_limit` (capped 16). Columns that are inactive under the
+  current start/climax/end conditions or reserve pool are grayed out and block
+  editing; build validation also rejects inactive values in edited/added rows,
+  reserve/release flags without a reserve pool, family quotas outside the
+  roster, invalid prerequisites, missing classes/volumes, and missions that
+  would lose every goal/spawn row. **Triangle** deletes the selected spawn row
+  (added rows are removed immediately; stock rows clear later prerequisite
+  references and remaining rows/prerequisites are renumbered/remapped);
+  **Square** restores explicitly deleted stock spawn rows. Deleted rows and
+  remapped class IDs are shown in the live preview.
 - **Survival mission creation and phase chains**: the mission editor has a
   bottom **Create Survival Mission / Survival Mission Chain** row after
   Mission BGM. Phase 1 is the current mission; **Select** adds a free unlinked
@@ -241,7 +251,7 @@ rapid tapping.
   start without running a build beforehand.
 - Rebuilds localized `mission.kst`, `en_base.tr2` (plus display names),
   class tables, roster/model/Smi imports, model route/patrol adaptation,
-  `quest_flow.tr2` deletions/remaps, `FieldBgm_tbl`, `source_code_text.tr2`
+  `quest_flow.tr2` added rows/prerequisite arrays/deletions/remaps, `FieldBgm_tbl`, `source_code_text.tr2`
   category labels, Link Support Device `lsd.tr2`/`article_nodbg.kst`/
   `lsd_str.tr2`, the Result module's copied `mission.kst`, and the parent
   chain (`default_db.res -> god_g999_Base.res -> god_game.res ->
@@ -338,7 +348,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.18.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.19.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
@@ -370,7 +380,7 @@ make patches
   be edited directly with **R** without clearing the chain.
 - Physical Vita gameplay of compiled rePatch output remains unverified; host
   validation of the 3-locale KST/TR2/custom-module repack, cross-module class
-  replacement/addition/deletion, field route adaptation, spawn deletion/remap,
+  replacement/addition/deletion, field route adaptation, spawn addition/deletion/remap and spawn-rule validation,
   BGM `FieldBgm_tbl` replacement, Link Support Device stock/custom resources
   and Result KST sync is in `tests/host_validate.py` plus
   `tests/host_rb_test.c`, and read-only format tests are in

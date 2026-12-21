@@ -272,6 +272,18 @@ def main(root):
             assert cq.cell_by_id('quest_flow_enemy_entry_number', 1)[0] == 1
             assert dq.cell_by_id('quest_flow_enemy_entry_volume', 1).rstrip(b'\0') == b'FIX_Enemy_Entry_0008'
             assert cq.cell_by_id('quest_flow_enemy_entry_volume', 1).rstrip(b'\0') != b'FIX_Enemy_Entry_0008'
+            assert 5 in cq.ids
+            assert cq.cell_by_id('quest_flow_enemy_entry_class_id', 5)[0] == 2
+            assert cq.cell_by_id('quest_flow_enemy_entry_number', 5)[0] == 1
+            assert cq.cell_by_id('quest_flow_enemy_entry_delay', 5)[0] == 1
+            assert cq.cell_by_id('quest_flow_is_mission_goal', 5)[0] == 1
+            assert cq.cell_by_id('quest_flow_start_condition', 5)[0] == 1
+            assert cq.cell_by_id('quest_flow_end_condition', 5)[0] == 4
+            assert cq.cell_by_id('quest_flow_enemy_entry_volume', 5).rstrip(b'\0') == b'FIX_Enemy_Entry_0002'
+            assert cq.cell_by_id('quest_flow_start_reaching_quest_ids', 5) == b''
+            assert cq.cell_by_id('quest_flow_start_reaching_quest_states', 5) == b''
+            assert cq.cell_by_id('quest_flow_start_reaching_quest_ids', 1) == b'\x04\x05'
+            assert cq.cell_by_id('quest_flow_start_reaching_quest_states', 1) == b'\x04\x04'
 
             label_entry = g.game.find(lang, 2, 'data-GameData-game-db-source_code_text-Tr2-source_code_text.tr2')
             label_table = Tr2(g.game.read_entry(label_entry))

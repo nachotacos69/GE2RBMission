@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.18"
+#define BUILD_VERSION "00.19"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -2320,10 +2320,13 @@ static bool choose_value_picker(const char *title, const char *const *labels,
     for (;;) {
         ui_begin();
         ui_text_box(40, 18, 880, 30, 22, GOLD, title);
-        for (unsigned i = 0; i < count && i < 12; ++i) {
+        unsigned page = 10;
+        unsigned start = sel > page - 1 ? sel - (page - 1) : 0;
+        for (unsigned i = 0; i < page && start + i < count; ++i) {
+            unsigned pos = start + i;
             int y = 68 + (int)i * 32;
-            ui_fill(40, y, 880, 28, i == sel ? SELECTED : PANEL);
-            ui_text_box(54, y + 5, 850, 22, 18, TEXT, labels[i]);
+            ui_fill(40, y, 880, 28, pos == sel ? SELECTED : PANEL);
+            ui_text_box(54, y + 5, 850, 22, 18, TEXT, labels[pos]);
         }
         ui_text_box(40, 500, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
         ui_present();
@@ -2338,12 +2341,13 @@ static bool choose_value_picker(const char *title, const char *const *labels,
 static bool choose_spawn_class(const RbClassOption *opts, unsigned opt_count,
                                uint32_t current, uint32_t *out)
 {
-    if (!opt_count) return false;
-    unsigned order[RB_MAX_ENEMIES + 6];
-    for (unsigned i = 0; i < opt_count; ++i) order[i] = i;
+    unsigned order[RB_MAX_ENEMIES + 6], n = 0;
+    for (unsigned i = 0; i < opt_count; ++i)
+        if (opts[i].family != 113 && opts[i].family != 118) order[n++] = i;
+    if (!n) return false;
     /* Show the effective roster in MS_ model order while returning the
      * actual 1-based class ID stored in quest_flow.tr2. */
-    for (unsigned i = 1; i < opt_count; ++i) {
+    for (unsigned i = 1; i < n; ++i) {
         unsigned v = order[i], j = i;
         while (j) {
             const RbClassOption *a = &opts[order[j - 1]], *b = &opts[v];
@@ -2356,20 +2360,21 @@ static bool choose_spawn_class(const RbClassOption *opts, unsigned opt_count,
         order[j] = v;
     }
     unsigned sel = 0;
-    for (unsigned i = 0; i < opt_count; ++i)
+    for (unsigned i = 0; i < n; ++i)
         if (current >= 1 && order[i] == current - 1) sel = i;
     for (;;) {
         ui_begin();
         ui_text_box(40, 14, 880, 30, 22, GOLD, "Spawn enemy class — MS_ model order roster");
         unsigned page = 10;
         unsigned start = sel > page - 1 ? sel - (page - 1) : 0;
-        for (unsigned r = 0; r < page && start + r < opt_count; ++r) {
+        for (unsigned r = 0; r < page && start + r < n; ++r) {
             unsigned pos = start + r, idx = order[pos];
             int y = 60 + (int)r * 36;
             ui_fill(40, y, 880, 32, pos == sel ? SELECTED : PANEL);
             char line[280];
-            snprintf(line, sizeof(line), "Class %u  %-22s  %-18s  %-22s%s",
+            snprintf(line, sizeof(line), "Class %u  %-22s  %-18s  %-22s  limit %u%s",
                      idx + 1, opts[idx].model, opts[idx].internal, opts[idx].display,
+                     (unsigned)(opts[idx].limit ? opts[idx].limit : 16),
                      opts[idx].kind == 1 ? "  [donor]" : "");
             ui_text_box(54, y + 6, 852, 24, 17, TEXT, line);
         }
@@ -2377,13 +2382,352 @@ static bool choose_spawn_class(const RbClassOption *opts, unsigned opt_count,
                     "Up/Down choose enemy   L/R page   Cross apply   Circle cancel");
         ui_present();
         uint32_t p = poll_pressed();
-        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = opt_count - 1; }
-        if (p & SCE_CTRL_DOWN) { sel = (sel + 1) % opt_count; }
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = n - 1; }
+        if (p & SCE_CTRL_DOWN) { sel = (sel + 1) % n; }
         if (p & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) { if (sel >= page) sel -= page; }
-        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) { sel += page; if (sel >= opt_count) sel = opt_count - 1; }
+        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) { sel += page; if (sel >= n) sel = n - 1; }
         if (p & SCE_CTRL_CROSS) { *out = order[sel] + 1; return true; }
         if (p & SCE_CTRL_CIRCLE) return false;
     }
+}
+
+static bool quest_col_disabled(const RbTr2 *t, uint32_t row, int col, unsigned reserve_points)
+{
+    int c_start = rb_tr2_column(t, "quest_flow_start_condition");
+    int c_climax = rb_tr2_column(t, "quest_flow_climax_condition");
+    int c_end = rb_tr2_column(t, "quest_flow_end_condition");
+    int c_cls = rb_tr2_column(t, "quest_flow_enemy_entry_class_id");
+    int c_num = rb_tr2_column(t, "quest_flow_enemy_entry_number");
+    uint16_t start = 0, climax = 0, end = 0;
+    uint8_t cls = 0, num = 0;
+    if (c_start >= 0) cell_u16(t, c_start, row, 0, &start);
+    if (c_climax >= 0) cell_u16(t, c_climax, row, 0, &climax);
+    if (c_end >= 0) cell_u16(t, c_end, row, 0, &end);
+    if (c_cls >= 0) cell_u8(t, c_cls, row, 0, &cls);
+    if (c_num >= 0) cell_u8(t, c_num, row, 0, &num);
+    switch (col) {
+    case 0: return !((start & 2) && !(start & 1));
+    case 2: case 3: return !((start & 4) && !(start & 1));
+    case 4: return !((climax & 2) && !(climax & 1));
+    case 6: return !((climax & 4) && !(climax & 1));
+    case 7: return end != 2;
+    case 9: case 10: return end != 8;
+    case 16: return !reserve_points || !cls || !num;
+    case 18: return !reserve_points;
+    case 17: case 19: return !cls || !num;
+    default: return false;
+    }
+}
+
+static const char *quest_col_help(int col)
+{
+    switch (col) {
+    case 0: return "Elapsed mission time before activation; requires Timer start mode.";
+    case 1: return "Start gate: 0/1 Immediate, 2 Timer, 4 Prerequisites, 6 Timer + prerequisites.";
+    case 2: case 3: return "Prerequisite quest rows/states; requires Prerequisites start mode.";
+    case 4: return "Time from activation to climax; requires Timer climax mode.";
+    case 5: return "Climax gate: 0/1 Immediate, 2 Timer, 4 Remaining HP, 6 Timer + Remaining HP.";
+    case 6: return "Remaining enemy HP threshold; requires Remaining HP climax mode.";
+    case 7: return "End timer; requires Timer end mode.";
+    case 8: return "End mode: 1 Immediate, 2 Timer, 4 Defeat spawned enemies, 8 Family quota.";
+    case 9: case 10: return "Family quota defeat count/family; requires Family quota end mode.";
+    case 11: return "Entry delay choice: 1=0s, 2=30s, 3=60s, 4=120s, 5=180s, 6=300s.";
+    case 12: return "One-based roster class slot; linked companion classes are excluded.";
+    case 13: return "Enemies spawned by this row, up to the selected class entry limit (max 16).";
+    case 14: return "Field spawn entry volume from geometry_volume.gmvl.";
+    case 15: return "Marks this spawn row as a mission goal.";
+    case 16: return "Uses the reserved entry pool; requires a mission reserve pool and class/count.";
+    case 17: return "Suppresses the enemy arrival notice; requires class/count.";
+    case 18: return "Reserved slots released on completion; requires a mission reserve pool.";
+    case 19: return "Spawn entry state 0..2; requires class/count.";
+    default: return "Quest flow controls spawn gates, climax, and completion.";
+    }
+}
+
+static void quest_def_normalize(RbQuestRowDef *q, unsigned reserve_points)
+{
+    bool start_timer = (q->start_cond == 2 || q->start_cond == 6);
+    bool start_prereq = (q->start_cond == 4 || q->start_cond == 6);
+    if (!start_timer) q->start_time = 0;
+    if (!start_prereq) { q->prereq_count = 0; memset(q->prereq_ids, 0, 6); memset(q->prereq_states, 0, 6); }
+    if (!(q->climax_cond == 2 || q->climax_cond == 6)) q->climax_time = 0;
+    if (!(q->climax_cond == 4 || q->climax_cond == 6)) q->climax_vitality = 0;
+    if (q->end_cond != 2) q->end_time = 0;
+    if (q->end_cond != 8) { q->defeat_number = 0; q->defeat_family = 0; }
+    if (!reserve_points) { q->reserve = 0; q->release = 0; }
+    if (!reserve_points || !q->class_id || !q->number) q->reserve = 0;
+    if (!q->class_id || !q->number) { q->no_notice = 0; q->state = 0; }
+}
+
+static void quest_def_set_num(RbQuestRowDef *q, int col, uint32_t v)
+{
+    switch (col) {
+    case 0: q->start_time = v; break; case 1: q->start_cond = (uint16_t)v; break;
+    case 4: q->climax_time = v; break; case 5: q->climax_cond = (uint16_t)v; break;
+    case 6: q->climax_vitality = (uint8_t)v; break; case 7: q->end_time = v; break;
+    case 8: q->end_cond = (uint16_t)v; break; case 9: q->defeat_number = (uint8_t)v; break;
+    case 10: q->defeat_family = (uint8_t)v; break; case 11: q->delay = (uint8_t)v; break;
+    case 12: q->class_id = (uint8_t)v; break; case 13: q->number = (uint8_t)v; break;
+    case 15: q->goal = (uint8_t)v; break; case 16: q->reserve = (uint8_t)v; break;
+    case 17: q->no_notice = (uint8_t)v; break; case 18: q->release = (uint8_t)v; break;
+    case 19: q->state = (uint8_t)v; break; default: break;
+    }
+}
+
+static unsigned quest_read_prereqs(const RbTr2 *t, uint32_t row,
+                                   uint8_t ids[6], uint8_t states[6])
+{
+    memset(ids, 0, 6); memset(states, 0, 6);
+    int ci = rb_tr2_column(t, "quest_flow_start_reaching_quest_ids");
+    int cs = rb_tr2_column(t, "quest_flow_start_reaching_quest_states");
+    if (ci < 0 || cs < 0) return 0;
+    uint32_t li = 0, ls = 0;
+    const uint8_t *p = rb_tr2_cell(t, ci, row, &li);
+    const uint8_t *s = rb_tr2_cell(t, cs, row, &ls);
+    if (!p || !s) return 0;
+    uint32_t n = li < ls ? li : ls;
+    if (n > 6) n = 6;
+    unsigned out = 0;
+    for (uint32_t i = 0; i < n && out < 6; ++i) {
+        if (!p[i]) continue;
+        ids[out] = p[i]; states[out] = s[i]; ++out;
+    }
+    return out;
+}
+
+static bool quest_save_prereqs(RbEdit *ed, bool is_added, uint32_t row_id,
+                               RbQuestRowDef *qdef, const uint8_t ids[6],
+                               const uint8_t states[6], unsigned n)
+{
+    if (n > 6) return false;
+    if (is_added) {
+        memset(qdef->prereq_ids, 0, 6); memset(qdef->prereq_states, 0, 6);
+        qdef->prereq_count = (uint8_t)n;
+        if (n) { memcpy(qdef->prereq_ids, ids, n); memcpy(qdef->prereq_states, states, n); }
+        return rb_quest_add_save(ed, row_id, qdef);
+    }
+    if (!n) {
+        uint8_t zero = 0;
+        return rb_override_set(ed, RB_TAB_QUEST_FLOW, row_id, 2, 0, &zero, 1) &&
+               rb_override_set(ed, RB_TAB_QUEST_FLOW, row_id, 3, 0, &zero, 1);
+    }
+    return rb_override_set(ed, RB_TAB_QUEST_FLOW, row_id, 2, 0, ids, n) &&
+           rb_override_set(ed, RB_TAB_QUEST_FLOW, row_id, 3, 0, states, n);
+}
+
+static bool choose_prereq_target(const RbTr2 *t, uint32_t row_id, uint32_t current,
+                                 uint8_t *out)
+{
+    uint32_t ids[256]; unsigned n = 0;
+    for (uint32_t r = 0; r < t->count && n < 256; ++r) {
+        uint32_t rid = rd32_local(t, r);
+        if (rid && rid <= 255 && rid != row_id) ids[n++] = rid;
+    }
+    if (!n) {
+        snprintf(status, sizeof(status), "No other quest row is available as a prerequisite.");
+        return false;
+    }
+    unsigned sel = 0;
+    for (unsigned i = 0; i < n; ++i) if (ids[i] == current) sel = i;
+    for (;;) {
+        ui_begin();
+        ui_text_box(40, 16, 880, 30, 22, GOLD, "Prerequisite quest row");
+        ui_text_box(40, 48, 880, 20, 14, MUTED,
+                    "Choose an existing quest row other than this row.");
+        unsigned page = 10;
+        unsigned start = sel > page - 1 ? sel - (page - 1) : 0;
+        for (unsigned r = 0; r < page && start + r < n; ++r) {
+            unsigned pos = start + r;
+            int y = 76 + (int)r * 37;
+            ui_fill(40, y, 880, 32, pos == sel ? SELECTED : PANEL);
+            char line[96];
+            snprintf(line, sizeof(line), "Quest row Q%u", ids[pos]);
+            ui_text_box(54, y + 6, 850, 24, 17, TEXT, line);
+        }
+        ui_text_box(40, 472, 880, 22, 15, GOLD,
+                    "Up/Down choose   L/R page   Cross apply   Circle cancel");
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = n - 1; }
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % n;
+        if (p & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) { if (sel >= page) sel -= page; }
+        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) { sel += page; if (sel >= n) sel = n - 1; }
+        if (p & SCE_CTRL_CROSS) { *out = (uint8_t)ids[sel]; return true; }
+        if (p & SCE_CTRL_CIRCLE) return false;
+    }
+}
+
+static bool quest_edit_prereqs(const RbTr2 *t, uint32_t row_id,
+                               uint8_t ids[6], uint8_t states[6], unsigned *count,
+                               bool required)
+{
+    static const char *state_labels[5] = {"0 - Waiting", "1 - Active", "2 - Entered",
+                                          "3 - Climax", "4 - Complete"};
+    static const char *state_names[5] = {"Waiting", "Active", "Entered", "Climax", "Complete"};
+    static const uint32_t state_values[5] = {0, 1, 2, 3, 4};
+    unsigned sel = 0;
+    bool changed = false;
+    for (;;) {
+        ui_begin();
+        ui_text_box(40, 16, 880, 30, 22, GOLD, "Prerequisite quest rows");
+        ui_text_box(40, 48, 880, 20, 14, MUTED,
+                    required ? "This start mode requires at least one prerequisite."
+                             : "Choose a row and required state; Triangle removes the selected entry.");
+        unsigned rows = *count + 1;
+        for (unsigned i = 0; i < rows && i < 7; ++i) {
+            int y = 78 + (int)i * 42;
+            ui_fill(40, y, 880, 38, i == sel ? SELECTED : PANEL);
+            char line[160];
+            if (i < *count) {
+                unsigned st = states[i] <= 4 ? states[i] : 0;
+                snprintf(line, sizeof(line), "Q%u  must be %s (%u)", ids[i], state_names[st], states[i]);
+            } else {
+                snprintf(line, sizeof(line), "+ Add prerequisite (%u/6 used)", *count);
+            }
+            ui_text_box(54, y + 7, 850, 24, 17, TEXT, line);
+        }
+        ui_text_box(40, 486, 880, 22, 15, GOLD,
+                    "Up/Down select   Cross add/edit   Triangle remove   Circle back");
+        ui_text_box(40, 512, 880, 20, 13, MUTED, status);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_CIRCLE) return changed;
+        if (p & SCE_CTRL_UP) sel = (sel + rows - 1) % rows;
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % rows;
+        if (p & SCE_CTRL_TRIANGLE) {
+            if (sel < *count) {
+                if (required && *count <= 1) {
+                    snprintf(status, sizeof(status),
+                             "Start mode requires a prerequisite; change start condition first.");
+                    continue;
+                }
+                for (unsigned k = sel; k + 1 < *count; ++k) {
+                    ids[k] = ids[k + 1]; states[k] = states[k + 1];
+                }
+                --*count;
+                ids[*count] = 0; states[*count] = 0;
+                if (sel && sel >= *count) --sel;
+                changed = true;
+            } else {
+                snprintf(status, sizeof(status), "Select an existing prerequisite to remove.");
+            }
+            continue;
+        }
+        if (p & SCE_CTRL_CROSS) {
+            if (sel == *count) {
+                if (*count >= 6) {
+                    snprintf(status, sizeof(status), "Six prerequisite slots are already used.");
+                    continue;
+                }
+                uint8_t target = 0;
+                if (!choose_prereq_target(t, row_id, 0, &target)) continue;
+                bool dup = false;
+                for (unsigned k = 0; k < *count; ++k) if (ids[k] == target) dup = true;
+                if (dup) {
+                    snprintf(status, sizeof(status), "That quest row is already a prerequisite.");
+                    continue;
+                }
+                uint32_t state = 4;
+                if (!choose_value_picker("Prerequisite required state", state_labels,
+                                         state_values, 5, state, &state)) continue;
+                ids[*count] = target; states[*count] = (uint8_t)state;
+                ++*count; changed = true;
+            } else {
+                uint8_t target = ids[sel];
+                if (!choose_prereq_target(t, row_id, target, &target)) continue;
+                bool dup = false;
+                for (unsigned k = 0; k < *count; ++k)
+                    if (k != sel && ids[k] == target) dup = true;
+                if (dup) {
+                    snprintf(status, sizeof(status), "That quest row is already a prerequisite.");
+                    continue;
+                }
+                uint32_t state = states[sel];
+                if (!choose_value_picker("Prerequisite required state", state_labels,
+                                         state_values, 5, state, &state)) continue;
+                ids[sel] = (uint8_t)target; states[sel] = (uint8_t)state;
+                changed = true;
+            }
+        }
+    }
+}
+
+static bool roster_family_valid(const RbClassOption *opts, unsigned opt_count, uint32_t fam)
+{
+    if (!fam) return false;
+    for (unsigned i = 0; i < opt_count; ++i) if (opts[i].family == fam) return true;
+    return false;
+}
+
+static uint32_t roster_first_family(const RbClassOption *opts, unsigned opt_count)
+{
+    for (unsigned i = 0; i < opt_count; ++i) if (opts[i].family) return opts[i].family;
+    return 0;
+}
+
+static void quest_neutralize_inactive_overrides(RbEdit *ed, uint32_t row, const RbTr2 *t,
+                                                unsigned reserve_points)
+{
+    for (unsigned i = 0; i < ed->override_count; ++i) {
+        RbOverride *ov = &ed->overrides[i];
+        if (ov->table != RB_TAB_QUEST_FLOW || ov->row != row ||
+            ov->donor_mission || ov->donor_class || ov->column >= 20) continue;
+        if (!quest_col_disabled(t, row, ov->column, reserve_points)) continue;
+        memset(ov->value, 0, sizeof(ov->value));
+        if (ov->column == 2 || ov->column == 3 || ov->column == 14) ov->size = 1;
+    }
+}
+
+static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigned opt_count,
+                            uint32_t *new_id_out)
+{
+    if (!enc || !enc->tab[RB_TAB_QUEST_FLOW].present) return false;
+    if (!enc->volume_count) {
+        snprintf(status, sizeof(status), "No spawn entry volumes found in geometry_volume.gmvl.");
+        return false;
+    }
+    if (working.override_count >= RB_MAX_OVERRIDES) {
+        snprintf(status, sizeof(status), "Override limit reached; remove an added spawn or edit slot.");
+        return false;
+    }
+    RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
+    uint32_t max_id = 0;
+    for (uint32_t r = 0; r < t->count; ++r) {
+        uint32_t id = rd32_local(t, r);
+        if (id > max_id) max_id = id;
+    }
+    for (unsigned i = 0; i < working.override_count && i < RB_MAX_OVERRIDES; ++i) {
+        const RbOverride *ov = &working.overrides[i];
+        if (ov->table == RB_TAB_QUEST_FLOW && ov->column == RB_QUEST_ADD_COLUMN &&
+            !ov->donor_mission && !ov->donor_class && ov->row > max_id) max_id = ov->row;
+    }
+    for (unsigned q = 1; q < 256; ++q)
+        if (working.deleted_quests[q] && q > max_id) max_id = q;
+    if (max_id >= 255) {
+        snprintf(status, sizeof(status), "Quest row IDs are full (max 255).");
+        return false;
+    }
+    uint32_t chosen = 0;
+    if (!choose_spawn_class(opts, opt_count, 0, &chosen)) return false;
+    RbQuestRowDef q;
+    memset(&q, 0, sizeof(q));
+    q.id = max_id + 1;
+    q.start_cond = 1;
+    q.climax_cond = 1;
+    q.end_cond = 4;
+    q.delay = 1;
+    q.class_id = (uint8_t)chosen;
+    q.number = 1;
+    q.goal = 1;
+    snprintf(q.volume, sizeof(q.volume), "%s", enc->volumes[0]);
+    quest_def_normalize(&q, enc->reserve_points);
+    if (!rb_quest_add_save(&working, q.id, &q)) {
+        snprintf(status, sizeof(status), "Cannot store new spawn row Q%u.", q.id);
+        return false;
+    }
+    working.deleted_quests[q.id] = 0;
+    *new_id_out = q.id;
+    return true;
 }
 
 static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
@@ -2396,23 +2740,29 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
         RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
         int row = rb_tr2_row_index(t, row_id);
         if (row < 0) return;
+        RbQuestRowDef qdef;
+        bool is_added = rb_quest_add_find(&working, row_id, &qdef);
         ui_begin();
-        char title[160];
-        snprintf(title, sizeof(title), "Quest %u — rule editor (validated choices)", row_id);
+        char title[180];
+        snprintf(title, sizeof(title), "Quest %u — rule editor%s", row_id,
+                 is_added ? " (added spawn)" : "");
         ui_text_box(28, 12, 900, 30, 22, GOLD, title);
         ui_text_box(28, 40, 900, 18, 13, MUTED,
-                    "Only legal rule values are accepted; arrays and prerequisites are maintained by the compiler.");
+                    "Grayed columns are inactive under the current condition/entry pool and cannot be edited.");
         for (int c = 0; c < 20 && c < (int)t->fields; ++c) {
-            int y = 62 + c * 22;
+            int y = 60 + c * 21;
+            bool disabled = quest_col_disabled(t, (uint32_t)row, c, enc->reserve_points);
             ui_fill(24, y, 900, 20, c == cur ? SELECTED : PANEL);
-            ui_text_box(34, y + 2, 270, 18, 15, TEXT, quest_col_label(c));
+            ui_text_box(34, y + 2, 270, 18, 15, disabled ? DIM : TEXT, quest_col_label(c));
             char value[160];
             if (c == 12) {
                 uint8_t v = 0;
                 cell_u8(t, c, (uint32_t)row, 0, &v);
-                if (v >= 1 && v <= opt_count)
-                    snprintf(value, sizeof(value), "%u  %s (%s)", v, opts[v - 1].display, opts[v - 1].model);
-                else snprintf(value, sizeof(value), "%u  (no enemy)", v);
+                if (v >= 1 && v <= opt_count) {
+                    unsigned cls_limit = opts[v - 1].limit ? opts[v - 1].limit : 16;
+                    snprintf(value, sizeof(value), "%u  %s (%s) limit %u", v, opts[v - 1].display,
+                             opts[v - 1].model, cls_limit);
+                } else snprintf(value, sizeof(value), "%u  (no enemy)", v);
             } else if (c == 14) {
                 uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, c, (uint32_t)row, &len);
                 if (cc) { size_t n = strnlen((const char *)cc, len < 150 ? len : 150); memcpy(value, cc, n); value[n] = 0; }
@@ -2423,132 +2773,295 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                     format_ticks_seconds(ticks, value, sizeof(value));
                 else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
             } else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
-            ui_text_box(310, y + 2, 600, 18, 15, ACCENT, value);
+            ui_text_box(310, y + 2, 600, 18, 15, disabled ? DIM : ACCENT, value);
         }
-        ui_text_box(28, 504, 900, 22, 15, GOLD,
-                    "Up/Down column   Cross edit (enemy picker / legal choices)   Circle back");
-        ui_text_box(28, 526, 900, 16, 13, MUTED, status);
+        ui_text_box(28, 488, 900, 20, 14, GOLD,
+                    "Up/Down column   Cross edit (legal choices only)   Circle back");
+        ui_text_box(28, 510, 900, 20, 13, MUTED, status);
+        ui_text_box(28, 530, 900, 12, 11, MUTED, quest_col_help(cur));
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) cur = (cur + 19) % 20;
         if (p & SCE_CTRL_DOWN) cur = (cur + 1) % 20;
         if (p & SCE_CTRL_CIRCLE) return;
-        if (p & SCE_CTRL_CROSS) {
-            bool changed = false;
-            if (cur == 14) {
-                unsigned vsel = 0;
-                char current[64] = "";
-                uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, cur, (uint32_t)row, &len);
-                if (cc) { size_t n = strnlen((const char *)cc, len < 63 ? len : 63); memcpy(current, cc, n); current[n] = 0; }
-                for (unsigned i = 0; i < enc->volume_count; ++i) if (!strcmp(current, enc->volumes[i])) vsel = i;
-                for (;;) {
-                    ui_begin();
-                    ui_text_box(40, 16, 880, 30, 22, GOLD, "Spawn volume — valid geometry_volume.gmvl entries");
-                    if (!enc->volume_count) ui_text_box(60, 100, 840, 30, 18, MUTED, "No entry volumes found in this module.");
-                    unsigned start = vsel > 9 ? vsel - 9 : 0;
-                    for (unsigned i = 0; i < 12 && start + i < enc->volume_count; ++i) {
-                        int y = 60 + (int)i * 31;
-                        ui_fill(40, y, 880, 28, start + i == vsel ? SELECTED : PANEL);
-                        ui_text_box(54, y + 5, 840, 22, 17, TEXT, enc->volumes[start + i]);
-                    }
-                    ui_text_box(40, 480, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
-                    ui_present();
-                    uint32_t q = poll_pressed();
-                    if (q & SCE_CTRL_UP) { if (vsel) --vsel; }
-                    if (q & SCE_CTRL_DOWN) { if (vsel + 1 < enc->volume_count) ++vsel; }
-                    if ((q & SCE_CTRL_CROSS) && enc->volume_count) {
-                        size_t n = strlen(enc->volumes[vsel]) + 1;
-                        if (n <= RB_OVERRIDE_BYTES && rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 14, 0, enc->volumes[vsel], (unsigned)n))
-                            changed = true;
-                        break;
-                    }
-                    if (q & SCE_CTRL_CIRCLE) break;
+        if (!(p & SCE_CTRL_CROSS)) continue;
+        if (quest_col_disabled(t, (uint32_t)row, cur, enc->reserve_points)) {
+            snprintf(status, sizeof(status), "Inactive: %s", quest_col_help(cur));
+            continue;
+        }
+        bool changed = false;
+        if (cur == 2 || cur == 3) {
+            uint8_t pids[6], pstates[6];
+            unsigned pcount = quest_read_prereqs(t, (uint32_t)row, pids, pstates);
+            uint16_t start_cond = 0;
+            int c_start = rb_tr2_column(t, "quest_flow_start_condition");
+            if (c_start >= 0) cell_u16(t, c_start, (uint32_t)row, 0, &start_cond);
+            bool prereq_required = (start_cond == 4 || start_cond == 6);
+            if (quest_edit_prereqs(t, row_id, pids, pstates, &pcount, prereq_required)) {
+                if (quest_save_prereqs(&working, is_added, row_id, &qdef, pids, pstates, pcount)) {
+                    if (is_added) quest_def_normalize(&qdef, enc->reserve_points);
+                    changed = true;
+                } else {
+                    snprintf(status, sizeof(status), "Cannot store prerequisite list (override limit?).");
                 }
-            } else if (cur == 12) {
-                uint8_t v = 0; cell_u8(t, cur, (uint32_t)row, 0, &v);
-                uint32_t nv = v;
-                if (opt_count && choose_spawn_class(opts, opt_count, v, &nv)) {
-                    uint8_t b = (uint8_t)nv;
-                    if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 12, 0, &b, 1)) changed = true;
+            }
+        } else if (cur == 14) {
+            unsigned vsel = 0;
+            char current[64] = "";
+            uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, cur, (uint32_t)row, &len);
+            if (cc) { size_t n = strnlen((const char *)cc, len < 63 ? len : 63); memcpy(current, cc, n); current[n] = 0; }
+            for (unsigned i = 0; i < enc->volume_count; ++i) if (!strcmp(current, enc->volumes[i])) vsel = i;
+            for (;;) {
+                ui_begin();
+                ui_text_box(40, 16, 880, 30, 22, GOLD, "Spawn volume — valid geometry_volume.gmvl entries");
+                if (!enc->volume_count) ui_text_box(60, 100, 840, 30, 18, MUTED, "No entry volumes found in this module.");
+                unsigned start = vsel > 9 ? vsel - 9 : 0;
+                for (unsigned i = 0; i < 12 && start + i < enc->volume_count; ++i) {
+                    int y = 60 + (int)i * 31;
+                    ui_fill(40, y, 880, 28, start + i == vsel ? SELECTED : PANEL);
+                    ui_text_box(54, y + 5, 840, 22, 17, TEXT, enc->volumes[start + i]);
                 }
-            } else if (cur == 2 || cur == 3) {
-                snprintf(status, sizeof(status), "Prerequisite arrays are maintained automatically during deletion/remap.");
-            } else if (cur < (int)t->fields) {
-                uint32_t width = t->col[cur].width;
-                uint32_t len = 0;
-                const uint8_t *cell = rb_tr2_cell(t, cur, (uint32_t)row, &len);
-                if (width && cell && len == width) {
-                    uint32_t v = 0;
-                    if (width == 1) v = cell[0];
-                    else if (width == 2) v = cell[0] | (unsigned)cell[1] << 8;
-                    else if (width == 4) v = cell[0] | (unsigned)cell[1] << 8 | (unsigned)cell[2] << 16 | (unsigned)cell[3] << 24;
-                    uint32_t nv = v;
-                    bool picked = false;
-                    if (cur == 1) {
-                        static const char *labels[] = {"0 - Always / none", "1 - On start", "2 - On condition", "4 - On all goals", "6 - Reserved"};
-                        uint32_t vals[] = {0,1,2,4,6};
-                        picked = choose_value_picker("Start condition", labels, vals, 5, v, &nv);
-                    } else if (cur == 5) {
-                        static const char *labels[] = {"0 - None", "1 - On climax", "2 - On HP threshold"};
-                        uint32_t vals[] = {0,1,2};
-                        picked = choose_value_picker("Climax condition", labels, vals, 3, v, &nv);
-                    } else if (cur == 8) {
-                        static const char *labels[] = {"1 - On time", "2 - On enemy defeat", "4 - On all goals", "8 - Family quota"};
-                        uint32_t vals[] = {1,2,4,8};
-                        picked = choose_value_picker("End condition", labels, vals, 4, v, &nv);
-                    } else if (cur == 11) {
-                        static const char *labels[] = {"1 - 1 sec", "2 - 30 sec", "3 - 60 sec", "4 - 120 sec", "5 - 180 sec", "6 - 300 sec"};
-                        uint32_t vals[] = {1,2,3,4,5,6};
-                        picked = choose_value_picker("Entry delay", labels, vals, 6, v, &nv);
-                    } else if (cur == 15 || cur == 16 || cur == 17) {
-                        static const char *labels[] = {"0 - No", "1 - Yes"};
-                        uint32_t vals[] = {0,1};
-                        picked = choose_value_picker(quest_col_label(cur), labels, vals, 2, v, &nv);
-                    } else if (cur == 19) {
-                        static const char *labels[] = {"0 - Normal", "1 - State 1", "2 - State 2"};
-                        uint32_t vals[] = {0,1,2};
-                        picked = choose_value_picker("Spawn state", labels, vals, 3, v, &nv);
+                ui_text_box(40, 480, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
+                ui_present();
+                uint32_t q = poll_pressed();
+                if (q & SCE_CTRL_UP) { if (vsel) --vsel; }
+                if (q & SCE_CTRL_DOWN) { if (vsel + 1 < enc->volume_count) ++vsel; }
+                if ((q & SCE_CTRL_CROSS) && enc->volume_count) {
+                    if (is_added) {
+                        snprintf(qdef.volume, sizeof(qdef.volume), "%s", enc->volumes[vsel]);
+                        if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
                     } else {
-                        char ttl[120];
-                        if (cur == 0 || cur == 4 || cur == 7) {
-                            char current_time[64];
-                            format_ticks_seconds(v, current_time, sizeof(current_time));
-                            snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks",
-                                     quest_col_label(cur), row_id, current_time);
-                        } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
-                        picked = number_prompt(ttl, v, &nv);
-                        if (picked) {
-                            uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
-                            if ((cur == 0 || cur == 4 || cur == 7) && nv > max_ticks) {
-                                char max_desc[64];
-                                format_ticks_seconds(max_ticks, max_desc, sizeof(max_desc));
-                                snprintf(status, sizeof(status), "Timer must be 0..%s.", max_desc);
+                        size_t n = strlen(enc->volumes[vsel]) + 1;
+                        if (n <= RB_OVERRIDE_BYTES &&
+                            rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 14, 0,
+                                            enc->volumes[vsel], (unsigned)n)) changed = true;
+                    }
+                    break;
+                }
+                if (q & SCE_CTRL_CIRCLE) break;
+            }
+        } else if (cur == 12) {
+            uint8_t v = 0; cell_u8(t, cur, (uint32_t)row, 0, &v);
+            uint32_t nv = v;
+            if (opt_count && choose_spawn_class(opts, opt_count, v, &nv)) {
+                unsigned lim = 16;
+                if (nv >= 1 && nv <= opt_count)
+                    lim = opts[nv - 1].limit ? opts[nv - 1].limit : 16;
+                if (lim > 16) lim = 16;
+                if (is_added) {
+                    qdef.class_id = (uint8_t)nv;
+                    if (qdef.number > lim) qdef.number = (uint8_t)lim;
+                    quest_def_normalize(&qdef, enc->reserve_points);
+                    if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                } else {
+                    uint8_t b = (uint8_t)nv;
+                    bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 12, 0, &b, 1);
+                    uint8_t oldnum = 0;
+                    cell_u8(t, 13, (uint32_t)row, 0, &oldnum);
+                    if (okc && oldnum > lim) {
+                        uint8_t nl = (uint8_t)lim;
+                        okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 13, 0, &nl, 1);
+                    }
+                    if (okc) changed = true;
+                }
+            }
+        } else if (cur == 10) {
+            uint32_t vals[16]; char labels[16][48]; const char *lptr[16];
+            unsigned nf = 0;
+            uint8_t cv = 0; cell_u8(t, cur, (uint32_t)row, 0, &cv);
+            for (unsigned i = 0; i < opt_count && nf < 15; ++i) {
+                uint8_t fam = opts[i].family;
+                if (!fam) continue;
+                bool dup = false;
+                for (unsigned k = 0; k < nf; ++k) if (vals[k] == fam) dup = true;
+                if (dup) continue;
+                vals[nf] = fam;
+                snprintf(labels[nf], sizeof(labels[nf]), "%u  %s", fam, opts[i].display);
+                lptr[nf] = labels[nf];
+                ++nf;
+            }
+            if (cv && nf < 16) {
+                bool found = false;
+                for (unsigned k = 0; k < nf; ++k) if (vals[k] == cv) found = true;
+                if (!found) {
+                    vals[nf] = cv; snprintf(labels[nf], sizeof(labels[nf]), "%u  (current)", cv);
+                    lptr[nf] = labels[nf]; ++nf;
+                }
+            }
+            uint32_t nv = cv;
+            if (nf && choose_value_picker("Family quota family (roster families)", lptr, vals, nf, cv, &nv)) {
+                if (is_added) {
+                    qdef.defeat_family = (uint8_t)nv;
+                    if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                } else {
+                    uint8_t b = (uint8_t)nv;
+                    if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 10, 0, &b, 1)) changed = true;
+                }
+            }
+        } else if (cur < (int)t->fields) {
+            uint32_t width = t->col[cur].width;
+            uint32_t len = 0;
+            const uint8_t *cell = rb_tr2_cell(t, cur, (uint32_t)row, &len);
+            if (!width || !cell || len < width) {
+                snprintf(status, sizeof(status), "Column %s is an array/read-only column", quest_col_label(cur));
+            } else {
+                uint32_t v = 0;
+                for (uint32_t bi = 0; bi < width && bi < 4; ++bi) v |= (uint32_t)cell[bi] << (8 * bi);
+                uint32_t nv = v;
+                bool picked = false;
+                bool auto_prereq = false;
+                uint8_t auto_pre_id = 0, auto_pre_state = 4;
+                bool auto_family = false, auto_defeat_num = false;
+                uint8_t auto_fam = 0, auto_def_num = 1;
+                if (cur == 1) {
+                    static const char *labels[] = {"0/1 - Immediate", "2 - Timer", "4 - Prerequisites", "6 - Timer + prerequisites"};
+                    uint32_t vals[] = {0,1,2,4,6};
+                    picked = choose_value_picker("Start condition", labels, vals, 5, v, &nv);
+                    if (picked && (nv == 4 || nv == 6)) {
+                        uint8_t tids[6], tst[6];
+                        unsigned pre_n = quest_read_prereqs(t, (uint32_t)row, tids, tst);
+                        if (!pre_n) {
+                            for (uint32_t rr = 0; rr < t->count; ++rr) {
+                                uint32_t rid = rd32_local(t, rr);
+                                if (rid && rid <= 255 && rid != row_id) { auto_pre_id = (uint8_t)rid; break; }
+                            }
+                            if (auto_pre_id) auto_prereq = true;
+                            else {
+                                snprintf(status, sizeof(status),
+                                         "Need another quest row for prerequisite start mode.");
                                 picked = false;
-                            } else if (cur == 13 && nv > 16) {
-                                snprintf(status, sizeof(status), "Spawn count must be 0..16"); picked = false;
-                            } else if (cur == 18 && nv > 16) {
-                                snprintf(status, sizeof(status), "Reserve release must be 0..16"); picked = false;
-                            } else if (cur == 9 && nv > 127) {
-                                snprintf(status, sizeof(status), "Defeat count must be 0..127"); picked = false;
-                            } else if (cur == 6 && nv > 100) {
-                                snprintf(status, sizeof(status), "Vitality threshold must be 0..100"); picked = false;
                             }
                         }
                     }
-                    if (picked) {
-                        uint8_t bytes[4] = {(uint8_t)nv, (uint8_t)(nv >> 8), (uint8_t)(nv >> 16), (uint8_t)(nv >> 24)};
-                        if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, cur, 0, bytes, width))
-                            changed = true;
+                } else if (cur == 5) {
+                    static const char *labels[] = {"0/1 - Immediate", "2 - Timer", "4 - Remaining HP", "6 - Timer + Remaining HP"};
+                    uint32_t vals[] = {0,1,2,4,6};
+                    picked = choose_value_picker("Climax condition", labels, vals, 5, v, &nv);
+                } else if (cur == 8) {
+                    static const char *labels[] = {"1 - Immediate", "2 - Timer", "4 - Defeat spawned enemies", "8 - Family quota"};
+                    uint32_t vals[] = {1,2,4,8};
+                    picked = choose_value_picker("End condition", labels, vals, 4, v, &nv);
+                    if (picked && nv == 8) {
+                        uint8_t cur_fam = 0, cur_def = 0;
+                        cell_u8(t, 10, (uint32_t)row, 0, &cur_fam);
+                        cell_u8(t, 9, (uint32_t)row, 0, &cur_def);
+                        if (!roster_family_valid(opts, opt_count, cur_fam)) {
+                            uint32_t first = roster_first_family(opts, opt_count);
+                            if (!first) {
+                                snprintf(status, sizeof(status),
+                                         "No enemy family is available for quota end mode.");
+                                picked = false;
+                            } else {
+                                auto_family = true; auto_fam = (uint8_t)first;
+                            }
+                        }
+                        if (!cur_def) { auto_defeat_num = true; auto_def_num = 1; }
                     }
-                } else snprintf(status, sizeof(status), "Column %s is an array/read-only column", quest_col_label(cur));
+                } else if (cur == 11) {
+                    static const char *labels[] = {"1 - 0 seconds", "2 - 30 seconds", "3 - 60 seconds",
+                                                   "4 - 120 seconds", "5 - 180 seconds", "6 - 300 seconds"};
+                    uint32_t vals[] = {1,2,3,4,5,6};
+                    picked = choose_value_picker("Entry delay", labels, vals, 6, v, &nv);
+                } else if (cur == 15 || cur == 16 || cur == 17) {
+                    static const char *labels[] = {"0 - No", "1 - Yes"};
+                    uint32_t vals[] = {0,1};
+                    picked = choose_value_picker(quest_col_label(cur), labels, vals, 2, v, &nv);
+                } else if (cur == 19) {
+                    static const char *labels[] = {"0 - Normal", "1 - State 1", "2 - State 2"};
+                    uint32_t vals[] = {0,1,2};
+                    picked = choose_value_picker("Spawn state", labels, vals, 3, v, &nv);
+                } else {
+                    char ttl[120];
+                    if (cur == 0 || cur == 4 || cur == 7) {
+                        char current_time[64];
+                        format_ticks_seconds(v, current_time, sizeof(current_time));
+                        snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks",
+                                 quest_col_label(cur), row_id, current_time);
+                    } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
+                    picked = number_prompt(ttl, v, &nv);
+                    if (picked) {
+                        uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
+                        if ((cur == 0 || cur == 4 || cur == 7) && nv > max_ticks) {
+                            char max_desc[64];
+                            format_ticks_seconds(max_ticks, max_desc, sizeof(max_desc));
+                            snprintf(status, sizeof(status), "Timer must be 0..%s.", max_desc);
+                            picked = false;
+                        } else if (cur == 13) {
+                            uint8_t cls = 0;
+                            int ccls = rb_tr2_column(t, "quest_flow_enemy_entry_class_id");
+                            if (ccls >= 0) cell_u8(t, ccls, (uint32_t)row, 0, &cls);
+                            unsigned lim = 16;
+                            if (cls >= 1 && cls <= opt_count) lim = opts[cls - 1].limit ? opts[cls - 1].limit : 16;
+                            if (lim > 16) lim = 16;
+                            if (nv > lim) {
+                                snprintf(status, sizeof(status), "Spawn count must be 0..%u for this class.", lim);
+                                picked = false;
+                            }
+                        } else if (cur == 18 && nv > 16) {
+                            snprintf(status, sizeof(status), "Reserve release must be 0..16"); picked = false;
+                        } else if (cur == 9 && nv > 127) {
+                            snprintf(status, sizeof(status), "Defeat count must be 0..127"); picked = false;
+                        } else if (cur == 6 && nv > 100) {
+                            snprintf(status, sizeof(status), "Vitality threshold must be 0..100"); picked = false;
+                        }
+                    }
+                }
+                if (picked) {
+                    if (is_added) {
+                        quest_def_set_num(&qdef, cur, nv);
+                        if (auto_prereq) {
+                            qdef.prereq_count = 1;
+                            memset(qdef.prereq_ids, 0, 6); memset(qdef.prereq_states, 0, 6);
+                            qdef.prereq_ids[0] = auto_pre_id;
+                            qdef.prereq_states[0] = auto_pre_state;
+                        }
+                        if (auto_defeat_num) qdef.defeat_number = auto_def_num;
+                        if (auto_family) qdef.defeat_family = auto_fam;
+                        quest_def_normalize(&qdef, enc->reserve_points);
+                        if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                    } else {
+                        uint8_t bytes[4] = {(uint8_t)nv, (uint8_t)(nv >> 8), (uint8_t)(nv >> 16), (uint8_t)(nv >> 24)};
+                        bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, cur, 0, bytes, width);
+                        if (okc && auto_prereq) {
+                            uint8_t id = auto_pre_id, st = auto_pre_state;
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 2, 0, &id, 1) &&
+                                  rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 3, 0, &st, 1);
+                        }
+                        if (okc && auto_defeat_num) {
+                            uint8_t dn = auto_def_num;
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 9, 0, &dn, 1);
+                        }
+                        if (okc && auto_family) {
+                            uint8_t fm = auto_fam;
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 10, 0, &fm, 1);
+                        }
+                        if (okc) changed = true;
+                    }
+                }
             }
-            if (changed) {
-                working.enemy_dirty = 1; working_dirty = true;
-                if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working, err, sizeof(err)))
+        }
+        if (changed) {
+            working.enemy_dirty = 1; working_dirty = true;
+            if (is_added) {
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
                     snprintf(status, sizeof(status), "%s", err);
-                else snprintf(status, sizeof(status), "Quest rule updated.");
-                /* t may have moved after refresh; loop reacquires it. */
-                continue;
+                else snprintf(status, sizeof(status), "Added spawn rule updated.");
+            } else {
+                if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working, err, sizeof(err))) {
+                    snprintf(status, sizeof(status), "%s", err);
+                } else {
+                    t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
+                    int rr = rb_tr2_row_index(t, row_id);
+                    if (rr >= 0) {
+                        quest_neutralize_inactive_overrides(&working, row_id, t, enc->reserve_points);
+                        if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working,
+                                                     err, sizeof(err))) {
+                            snprintf(status, sizeof(status), "%s", err);
+                            continue;
+                        }
+                    }
+                    snprintf(status, sizeof(status), "Quest rule updated.");
+                }
             }
         }
     }
@@ -2614,7 +3127,7 @@ static void open_spawns_screen(void)
                      rd32_local(t, row), goal ? "GOAL" : "    ", cls, cname, num, vol, sc, ec, del);
             ui_text_box(34, y + 6, 894, 24, 15, TEXT, line);
         }
-        ui_text_box(28, 486, 900, 24, 16, GOLD, "Up/Down spawn   Cross edit fields   Triangle delete row   Square restore deleted   Circle back");
+        ui_text_box(28, 486, 900, 24, 16, GOLD, "Up/Down spawn   Cross edit   Select add spawn   Triangle delete   Square restore   Circle back");
         ui_text_box(28, 512, 900, 22, 15, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
@@ -2624,9 +3137,37 @@ static void open_spawns_screen(void)
             uint32_t row_id = rd32_local(t, sel);
             edit_quest_row(enc, row_id, opts, opt_count);
         }
+        if ((p & SCE_CTRL_SELECT) && t->count) {
+            uint32_t new_id = 0;
+            if (quest_add_spawn(enc, opts, opt_count, &new_id)) {
+                working.enemy_dirty = 1; working_dirty = true;
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+                    snprintf(status, sizeof(status), "%s", err);
+                } else {
+                    RbTr2 *nt = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
+                    for (uint32_t r = 0; r < nt->count; ++r)
+                        if (rd32_local(nt, r) == new_id) { sel = r; break; }
+                    snprintf(status, sizeof(status), "Added spawn row Q%u; edit its class, count, volume and rules.", new_id);
+                    edit_quest_row(enc, new_id, opts, opt_count);
+                }
+            }
+        }
         if ((p & SCE_CTRL_TRIANGLE) && t->count) {
             uint32_t row_id = rd32_local(t, sel);
-            if (row_id >= 256) {
+            RbQuestRowDef qdef;
+            if (rb_quest_add_find(&working, row_id, &qdef)) {
+                if (confirm_yesno("Remove this added spawn row?")) {
+                    rb_quest_add_remove(&working, row_id);
+                    working.deleted_quests[row_id] = 0;
+                    working.enemy_dirty = 1; working_dirty = true;
+                    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+                        snprintf(status, sizeof(status), "%s", err);
+                    } else {
+                        snprintf(status, sizeof(status), "Added spawn row Q%u removed.", row_id);
+                        if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
+                    }
+                }
+            } else if (row_id >= 256) {
                 snprintf(status, sizeof(status), "Spawn row Q%u is outside the deletable draft range.", row_id);
             } else if (t->count <= 1) {
                 snprintf(status, sizeof(status), "Cannot delete the last remaining spawn row.");

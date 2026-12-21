@@ -1412,6 +1412,113 @@ bool rb_override_remove(RbEdit *e, int table, uint32_t row, int column, unsigned
 {
     return rb_override_remove_scoped(e, table, row, column, offset, 0, 0, -1);
 }
+
+bool rb_quest_row_encode(const RbQuestRowDef *r, uint8_t *out, size_t cap, size_t *len)
+{
+    if (!r || !out || !len) return false;
+    size_t vol = strnlen(r->volume, sizeof(r->volume) - 1);
+    size_t total = 1 + 4 + 4 + 2 + 1 + 12 + 4 + 2 + 1 + 4 + 2 + 5 + 1 + vol + 5;
+    if (r->prereq_count > 6 || total > cap || total > RB_OVERRIDE_BYTES) return false;
+    size_t at = 0;
+    out[at++] = 1;
+    wr32(out + at, r->id); at += 4;
+    wr32(out + at, r->start_time); at += 4;
+    wr16(out + at, r->start_cond); at += 2;
+    out[at++] = r->prereq_count;
+    memset(out + at, 0, 12); at += 12;
+    for (unsigned i = 0; i < r->prereq_count; ++i) {
+        out[at - 12 + i] = r->prereq_ids[i];
+        out[at - 6 + i] = r->prereq_states[i];
+    }
+    wr32(out + at, r->climax_time); at += 4;
+    wr16(out + at, r->climax_cond); at += 2;
+    out[at++] = r->climax_vitality;
+    wr32(out + at, r->end_time); at += 4;
+    wr16(out + at, r->end_cond); at += 2;
+    out[at++] = r->defeat_number;
+    out[at++] = r->defeat_family;
+    out[at++] = r->delay;
+    out[at++] = r->class_id;
+    out[at++] = r->number;
+    out[at++] = (uint8_t)vol;
+    memcpy(out + at, r->volume, vol); at += vol;
+    out[at++] = r->goal;
+    out[at++] = r->reserve;
+    out[at++] = r->no_notice;
+    out[at++] = r->release;
+    out[at++] = r->state;
+    *len = at;
+    return true;
+}
+
+bool rb_quest_row_decode(const uint8_t *data, size_t len, RbQuestRowDef *r)
+{
+    if (!data || !r || len < 38 || data[0] != 1) return false;
+    memset(r, 0, sizeof(*r));
+    size_t at = 1;
+    r->id = rd32(data + at); at += 4;
+    r->start_time = rd32(data + at); at += 4;
+    r->start_cond = rd16(data + at); at += 2;
+    r->prereq_count = data[at++];
+    if (r->prereq_count > 6 || at + 12 > len) return false;
+    memcpy(r->prereq_ids, data + at, 6);
+    memcpy(r->prereq_states, data + at + 6, 6);
+    at += 12;
+    if (at + 4 + 2 + 1 + 4 + 2 + 5 + 1 > len) return false;
+    r->climax_time = rd32(data + at); at += 4;
+    r->climax_cond = rd16(data + at); at += 2;
+    r->climax_vitality = data[at++];
+    r->end_time = rd32(data + at); at += 4;
+    r->end_cond = rd16(data + at); at += 2;
+    r->defeat_number = data[at++];
+    r->defeat_family = data[at++];
+    r->delay = data[at++];
+    r->class_id = data[at++];
+    r->number = data[at++];
+    size_t vol = data[at++];
+    if (vol >= sizeof(r->volume) || at + vol + 5 > len) return false;
+    memcpy(r->volume, data + at, vol); r->volume[vol] = 0; at += vol;
+    r->goal = data[at++];
+    r->reserve = data[at++];
+    r->no_notice = data[at++];
+    r->release = data[at++];
+    r->state = data[at++];
+    return true;
+}
+
+bool rb_quest_add_find(const RbEdit *edit, uint32_t row_id, RbQuestRowDef *out)
+{
+    if (!edit) return false;
+    for (unsigned i = 0; i < edit->override_count && i < RB_MAX_OVERRIDES; ++i) {
+        const RbOverride *ov = &edit->overrides[i];
+        if (ov->table != RB_TAB_QUEST_FLOW || ov->column != RB_QUEST_ADD_COLUMN ||
+            ov->row != row_id || ov->donor_mission != 0 || ov->donor_class != 0) continue;
+        RbQuestRowDef tmp;
+        if (!rb_quest_row_decode(ov->value, ov->size, &tmp)) return false;
+        if (tmp.id != row_id) return false;
+        if (out) *out = tmp;
+        return true;
+    }
+    return false;
+}
+
+bool rb_quest_add_save(RbEdit *edit, uint32_t row_id, const RbQuestRowDef *row)
+{
+    if (!edit || !row || !row_id || row_id > 255) return false;
+    RbQuestRowDef copy = *row;
+    copy.id = row_id;
+    uint8_t blob[RB_OVERRIDE_BYTES];
+    size_t len = 0;
+    if (!rb_quest_row_encode(&copy, blob, sizeof(blob), &len)) return false;
+    return rb_override_set_scoped(edit, RB_TAB_QUEST_FLOW, row_id, RB_QUEST_ADD_COLUMN,
+                                  0, 0, 0, -1, blob, (unsigned)len);
+}
+
+bool rb_quest_add_remove(RbEdit *edit, uint32_t row_id)
+{
+    return rb_override_remove_scoped(edit, RB_TAB_QUEST_FLOW, row_id, RB_QUEST_ADD_COLUMN,
+                                     0, 0, 0, -1);
+}
 static bool override_scope_match(const RbOverride *o, int table_kind, int locale,
                                  uint16_t donor_mission, uint16_t donor_class)
 {
@@ -1434,8 +1541,10 @@ bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
     for (unsigned i = 0; i < override_count; ++i) {
         const RbOverride *o = overrides + i;
         if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
+        if (table_kind == RB_TAB_QUEST_FLOW && o->column == RB_QUEST_ADD_COLUMN) continue;
         if (o->column >= cur.fields) { free(out); snprintf(error, error_cap, "Override column out of range"); return false; }
         if (cur.col[o->column].width == 0) continue;
+        if (table_kind == RB_TAB_QUEST_FLOW && (o->column == 2 || o->column == 3)) continue;
         int row = rb_tr2_row_index(&cur, o->row);
         if (row < 0) { free(out); snprintf(error, error_cap, "Override row %u missing in %s", o->row, rb_table_names[table_kind]); return false; }
         uint32_t len = 0;
@@ -1450,45 +1559,86 @@ bool rb_tr2_apply_overrides(uint8_t **data, size_t *size, int table_kind,
         for (unsigned i = 0; i < override_count && target < 0; ++i) {
             const RbOverride *o = overrides + i;
             if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
+            if (table_kind == RB_TAB_QUEST_FLOW && o->column == RB_QUEST_ADD_COLUMN) continue;
             if (o->column >= cur.fields) continue;
-            if (cur.col[o->column].width != 0) continue;
+            bool variable = cur.col[o->column].width == 0 ||
+                (table_kind == RB_TAB_QUEST_FLOW && (o->column == 2 || o->column == 3));
+            if (!variable) continue;
             if (o->offset != 0) continue;
             if (!done_col[o->column]) target = o->column;
         }
         if (target < 0) break;
         done_col[target] = true;
         uint32_t count = cur.count;
-        char **strings = calloc(count ? count : 1, sizeof(*strings));
-        const char **rep = calloc(count ? count : 1, sizeof(*rep));
-        if (!strings || !rep) { free(strings); free(rep); free(out); snprintf(error, error_cap, "Out of memory"); return false; }
-        bool ok = true;
         uint32_t ids_pos = 64 + cur.fields * 20 + 4;
-        for (uint32_t r = 0; r < count && ok; ++r) {
-            uint32_t id = rd32(out + ids_pos + r * 4);
-            const RbOverride *hit = NULL;
-            for (unsigned i = 0; i < override_count; ++i) {
-                const RbOverride *o = overrides + i;
-                if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
-                if (o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
-            }
-            if (hit) {
-                if (!memchr(hit->value, 0, hit->size)) { ok = false; break; }
-                strings[r] = strdup((const char *)hit->value);
-                if (!strings[r]) { ok = false; break; }
-            } else {
-                uint32_t len = 0;
-                const uint8_t *cell = rb_tr2_cell(&cur, target, r, &len);
-                if (!cell) { ok = false; break; }
-                strings[r] = malloc(len + 1);
-                if (!strings[r]) { ok = false; break; }
-                memcpy(strings[r], cell, len); strings[r][len] = 0;
-            }
-            rep[r] = strings[r];
-        }
         uint8_t *next = NULL; size_t next_len = 0;
-        if (ok) ok = rb_tr2_rebuild(&cur, target, count, rep, &next, &next_len);
-        for (uint32_t r = 0; r < count; ++r) free(strings[r]);
-        free(strings); free(rep);
+        bool ok = true;
+        if (table_kind == RB_TAB_QUEST_FLOW && (target == 2 || target == 3)) {
+            /* Quest prerequisite IDs/states are raw byte arrays, not strings.
+             * A single zero byte is the project-format marker for an empty
+             * array (override slots cannot have size 0). */
+            const uint8_t **cells = calloc(count ? count : 1, sizeof(*cells));
+            uint32_t *lens = calloc(count ? count : 1, sizeof(*lens));
+            if (!cells || !lens) {
+                free(cells); free(lens); free(out);
+                snprintf(error, error_cap, "Out of memory"); return false;
+            }
+            for (uint32_t r = 0; r < count && ok; ++r) {
+                uint32_t id = rd32(out + ids_pos + r * 4);
+                const RbOverride *hit = NULL;
+                for (unsigned i = 0; i < override_count; ++i) {
+                    const RbOverride *o = overrides + i;
+                    if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
+                    if (o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
+                }
+                if (hit) {
+                    if (hit->size == 1 && hit->value[0] == 0) {
+                        cells[r] = NULL; lens[r] = 0;
+                    } else {
+                        cells[r] = hit->value; lens[r] = hit->size;
+                    }
+                } else {
+                    uint32_t len = 0;
+                    const uint8_t *cell = rb_tr2_cell(&cur, target, r, &len);
+                    if (!cell) { ok = false; break; }
+                    cells[r] = cell; lens[r] = len;
+                }
+            }
+            if (ok) ok = rb_tr2_rebuild_raw(&cur, target, count, cells, lens, &next, &next_len);
+            free(cells); free(lens);
+        } else {
+            char **strings = calloc(count ? count : 1, sizeof(*strings));
+            const char **rep = calloc(count ? count : 1, sizeof(*rep));
+            if (!strings || !rep) {
+                free(strings); free(rep); free(out);
+                snprintf(error, error_cap, "Out of memory"); return false;
+            }
+            for (uint32_t r = 0; r < count && ok; ++r) {
+                uint32_t id = rd32(out + ids_pos + r * 4);
+                const RbOverride *hit = NULL;
+                for (unsigned i = 0; i < override_count; ++i) {
+                    const RbOverride *o = overrides + i;
+                    if (!override_scope_match(o, table_kind, locale, donor_mission, donor_class)) continue;
+                    if (o->column == (uint8_t)target && o->row == id && o->offset == 0) { hit = o; break; }
+                }
+                if (hit) {
+                    if (!memchr(hit->value, 0, hit->size)) { ok = false; break; }
+                    strings[r] = strdup((const char *)hit->value);
+                    if (!strings[r]) { ok = false; break; }
+                } else {
+                    uint32_t len = 0;
+                    const uint8_t *cell = rb_tr2_cell(&cur, target, r, &len);
+                    if (!cell) { ok = false; break; }
+                    strings[r] = malloc(len + 1);
+                    if (!strings[r]) { ok = false; break; }
+                    memcpy(strings[r], cell, len); strings[r][len] = 0;
+                }
+                rep[r] = strings[r];
+            }
+            if (ok) ok = rb_tr2_rebuild(&cur, target, count, rep, &next, &next_len);
+            for (uint32_t r = 0; r < count; ++r) free(strings[r]);
+            free(strings); free(rep);
+        }
         if (!ok) { free(next); free(out); snprintf(error, error_cap, "Cannot rebuild %s column %u", rb_table_names[table_kind], target); return false; }
         free(out); out = next;
         if (!rb_tr2_parse(out, next_len, &cur)) { free(out); snprintf(error, error_cap, "Rebuilt TR2 parse failed"); return false; }
