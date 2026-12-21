@@ -1761,6 +1761,17 @@ static bool quest_class_explicit(uint32_t row_id, const RbEdit *edits, const uns
     return false;
 }
 
+static bool preview_quest_class_explicit(const RbEdit *edit, uint32_t row_id)
+{
+    if (!edit) return false;
+    for (unsigned i = 0; i < edit->override_count && i < RB_MAX_OVERRIDES; ++i) {
+        const RbOverride *ov = &edit->overrides[i];
+        if (ov->table == RB_TAB_QUEST_FLOW && ov->row == row_id && ov->column == 12 &&
+            ov->offset == 0 && ov->size == 1) return true;
+    }
+    return false;
+}
+
 static bool quest_value_in(unsigned v, const unsigned *choices, unsigned n)
 {
     for (unsigned i = 0; i < n; ++i) if (choices[i] == v) return true;
@@ -3403,9 +3414,48 @@ static void preview_rebuild_class_table(RbEncounter *enc, const ClassPlan *plan,
     }
 }
 
+static void quest_mapping_identity(RbEncounter *enc)
+{
+    memset(enc->quest_view_to_source, 0, sizeof(enc->quest_view_to_source));
+    memset(enc->quest_source_to_view, 0, sizeof(enc->quest_source_to_view));
+    memset(enc->quest_source_present, 0, sizeof(enc->quest_source_present));
+    if (!enc->tab[RB_TAB_QUEST_FLOW].present) return;
+    const RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
+    for (uint32_t r = 0; r < t->count; ++r) {
+        uint32_t id = tr2_row_id(t, r);
+        if (!id || id > 255) continue;
+        enc->quest_source_present[id] = 1;
+        enc->quest_view_to_source[id] = (uint8_t)id;
+        enc->quest_source_to_view[id] = (uint8_t)id;
+    }
+}
+
+uint32_t rb_game_quest_source_id(const RbEncounter *enc, uint32_t view_id)
+{
+    if (!enc || !view_id || view_id > 255) return 0;
+    return enc->quest_view_to_source[view_id];
+}
+
+uint32_t rb_game_quest_view_id(const RbEncounter *enc, uint32_t source_id)
+{
+    if (!enc || !source_id || source_id > 255) return 0;
+    return enc->quest_source_to_view[source_id];
+}
+
+uint32_t rb_game_quest_next_source_id(const RbEncounter *enc)
+{
+    if (!enc) return 1;
+    for (unsigned id = 255; id >= 1; --id)
+        if (enc->quest_source_present[id]) return id < 255 ? id + 1 : 0;
+    return 1;
+}
+
 static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, const ClassPlan *plan)
 {
     if (!enc->tab[RB_TAB_QUEST_FLOW].present) return;
+    memset(enc->quest_view_to_source, 0, sizeof(enc->quest_view_to_source));
+    memset(enc->quest_source_to_view, 0, sizeof(enc->quest_source_to_view));
+    memset(enc->quest_source_present, 0, sizeof(enc->quest_source_present));
     char err[128] = "";
     RbTr2 t = enc->tab[RB_TAB_QUEST_FLOW].tr2;
     int c_cls = rb_tr2_column(&t, "quest_flow_enemy_entry_class_id");
@@ -3414,13 +3464,65 @@ static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, cons
     bool del_ref[256]; memset(del_ref, 0, sizeof(del_ref));
     for (uint32_t r = 0; r < t.count; ++r) {
         uint32_t id = tr2_row_id(&t, r);
+        if (id && id < 256) enc->quest_source_present[id] = 1;
         if (id >= 256) continue;
         if (edit->deleted_quests[id]) { del_ref[id] = true; continue; }
-        if (plan->active && c_cls >= 0) {
+        if (plan->active && c_cls >= 0 && !preview_quest_class_explicit(edit, id)) {
             uint32_t len = 0; const uint8_t *p = rb_tr2_cell(&t, c_cls, r, &len);
             if (p && len >= 1 && p[0] >= 1 && p[0] <= plan->old_count && !plan->map[p[0]])
                 del_ref[id] = true;
         }
+    }
+    /* Decode synthetic added rows from override column 254. */
+    RbQuestRowDef adds[RB_MAX_QUEST_ADDS];
+    uint32_t add_ids[RB_MAX_QUEST_ADDS];
+    unsigned add_n = 0;
+    for (unsigned oi = 0; oi < edit->override_count && oi < RB_MAX_OVERRIDES; ++oi) {
+        const RbOverride *ov = &edit->overrides[oi];
+        if (ov->table != RB_TAB_QUEST_FLOW || ov->column != RB_QUEST_ADD_COLUMN ||
+            ov->donor_mission || ov->donor_class) continue;
+        uint32_t id = ov->row;
+        if (!id || id > 255) continue;
+        if (rb_tr2_row_index(&t, id) >= 0) continue;
+        bool dup = false;
+        for (unsigned ai = 0; ai < add_n; ++ai) if (add_ids[ai] == id) dup = true;
+        if (dup || add_n >= RB_MAX_QUEST_ADDS) continue;
+        RbQuestRowDef q;
+        if (!rb_quest_row_decode(ov->value, ov->size, &q) || q.id != id) continue;
+        adds[add_n] = q; add_ids[add_n++] = id;
+    }
+    for (unsigned a = 0; a < add_n; ++a)
+        for (unsigned b = a + 1; b < add_n; ++b)
+            if (add_ids[b] < add_ids[a]) {
+                uint32_t ti = add_ids[a]; add_ids[a] = add_ids[b]; add_ids[b] = ti;
+                RbQuestRowDef tq = adds[a]; adds[a] = adds[b]; adds[b] = tq;
+            }
+    for (unsigned a = 0; a < add_n; ++a) enc->quest_source_present[add_ids[a]] = 1;
+    bool any_del = false;
+    for (uint32_t r = 0; r < t.count; ++r) {
+        uint32_t id = tr2_row_id(&t, r);
+        if (id < 256 && del_ref[id]) any_del = true;
+    }
+    uint8_t id_map[256]; memset(id_map, 0, sizeof(id_map));
+    unsigned next_id = 1;
+    if (any_del) {
+        for (uint32_t r = 0; r < t.count; ++r) {
+            uint32_t id = tr2_row_id(&t, r);
+            if (id < 256 && del_ref[id]) continue;
+            if (next_id > 255) { quest_mapping_identity(enc); return; }
+            if (id < 256) id_map[id] = (uint8_t)next_id;
+            ++next_id;
+        }
+        for (unsigned a = 0; a < add_n; ++a) {
+            if (next_id > 255) { quest_mapping_identity(enc); return; }
+            id_map[add_ids[a]] = (uint8_t)next_id++;
+        }
+    } else {
+        for (uint32_t r = 0; r < t.count; ++r) {
+            uint32_t id = tr2_row_id(&t, r);
+            if (id < 256) id_map[id] = (uint8_t)id;
+        }
+        for (unsigned a = 0; a < add_n; ++a) id_map[add_ids[a]] = (uint8_t)add_ids[a];
     }
     BuiltRows rows; memset(&rows, 0, sizeof(rows));
     bool ok = true;
@@ -3432,10 +3534,17 @@ static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, cons
             uint32_t len = 0; const uint8_t *p = rb_tr2_cell(&t, c_cls, r, &len);
             if (p && len >= 1) old_cls = p[0];
         }
+        bool explicit_cls = preview_quest_class_explicit(edit, id);
+        uint32_t new_id = any_del ? (id < 256 ? id_map[id] : 0) : id;
+        if (!new_id) { ok = false; break; }
         uint32_t idx = 0;
-        if (!built_rows_add(&rows, id, &t, r, &idx)) { ok = false; break; }
+        if (!built_rows_add(&rows, new_id, &t, r, &idx)) { ok = false; break; }
         BuiltRow *row = &rows.rows[idx];
-        if (plan->has_delete && c_cls >= 0 && row->len[c_cls] >= 1 &&
+        if (id && id < 256 && new_id < 256) {
+            enc->quest_source_to_view[id] = (uint8_t)new_id;
+            enc->quest_view_to_source[new_id] = (uint8_t)id;
+        }
+        if (plan->has_delete && c_cls >= 0 && row->len[c_cls] >= 1 && !explicit_cls &&
             old_cls >= 1 && old_cls <= plan->old_count)
             row->cell[c_cls][0] = plan->map[old_cls];
         if (c_req >= 0 && c_st >= 0 && c_req < (int)rows.fields && c_st < (int)rows.fields &&
@@ -3443,50 +3552,61 @@ static void preview_filter_quest_flow(RbEncounter *enc, const RbEdit *edit, cons
             uint8_t req[6], st[6]; uint32_t n = 0;
             for (uint32_t k2 = 0; k2 < row->len[c_req] && k2 < 6; ++k2) {
                 uint32_t qid = row->cell[c_req][k2];
-                if (qid && qid < 256 && del_ref[qid]) continue;
+                if (!qid) continue;
+                if (qid >= 256) continue;
+                if (del_ref[qid] || !id_map[qid]) continue;
+                qid = id_map[qid];
+                if (qid == new_id) continue;
                 req[n] = (uint8_t)qid; st[n] = row->cell[c_st][k2]; ++n;
             }
-            if (n != row->len[c_req]) {
-                uint8_t *nr = malloc(n ? n : 1), *ns = malloc(n ? n : 1);
-                if (!nr || !ns) { free(nr); free(ns); ok = false; break; }
-                if (n) { memcpy(nr, req, n); memcpy(ns, st, n); }
-                free(row->cell[c_req]); free(row->cell[c_st]);
-                row->cell[c_req] = nr; row->len[c_req] = n;
-                row->cell[c_st] = ns; row->len[c_st] = n;
+            if (n != row->len[c_req] || any_del) {
+                if (!built_row_set(row, c_req, req, n) || !built_row_set(row, c_st, st, n)) {
+                    ok = false; break;
+                }
             }
         }
     }
-    /* Append synthetic added quest rows stored in override column 254. */
-    for (unsigned oi = 0; ok && oi < edit->override_count && oi < RB_MAX_OVERRIDES; ++oi) {
-        const RbOverride *ov = &edit->overrides[oi];
-        if (ov->table != RB_TAB_QUEST_FLOW || ov->column != RB_QUEST_ADD_COLUMN ||
-            ov->donor_mission || ov->donor_class) continue;
-        uint32_t id = ov->row;
-        if (id == 0 || id > 255 || (id < 256 && del_ref[id])) continue;
-        bool exists = false;
-        for (uint32_t r = 0; r < rows.count; ++r) if (rows.rows[r].id == id) exists = true;
-        if (exists) continue;
-        RbQuestRowDef q;
-        if (!rb_quest_row_decode(ov->value, ov->size, &q) || q.id != id) continue;
+    for (unsigned a = 0; a < add_n && ok; ++a) {
+        const RbQuestRowDef *q = &adds[a];
+        uint32_t new_id = id_map[add_ids[a]];
+        if (!new_id) { ok = false; break; }
         uint8_t ids[6], st[6]; uint32_t n = 0;
-        for (unsigned k = 0; k < q.prereq_count && k < 6; ++k) {
-            uint32_t qid = q.prereq_ids[k];
-            if (!qid || (qid < 256 && del_ref[qid])) continue;
-            ids[n] = (uint8_t)qid; st[n] = q.prereq_states[k]; ++n;
+        for (unsigned k = 0; k < q->prereq_count && k < 6; ++k) {
+            uint32_t qid = q->prereq_ids[k];
+            if (!qid) continue;
+            if (qid >= 256) { ok = false; break; }
+            if (del_ref[qid]) continue;
+            if (!id_map[qid]) { ok = false; break; }
+            uint32_t mapped = id_map[qid];
+            if (mapped == new_id) continue;
+            ids[n] = (uint8_t)mapped; st[n] = q->prereq_states[k]; ++n;
         }
-        if (!built_rows_add_quest(&rows, &t, id, &q, ids, st, n, err, sizeof(err))) ok = false;
+        if (!ok) break;
+        if (!built_rows_add_quest(&rows, &t, new_id, q, ids, st, n, err, sizeof(err))) {
+            ok = false; break;
+        }
+        if (new_id < 256) {
+            enc->quest_source_to_view[add_ids[a]] = (uint8_t)new_id;
+            enc->quest_view_to_source[new_id] = (uint8_t)add_ids[a];
+        }
     }
     uint8_t *out = NULL; size_t out_len = 0;
     uint32_t kept = rows.count;
     if (ok && kept) ok = built_rows_build(&rows, &t, &out, &out_len);
     built_rows_free(&rows);
-    if (!ok || !kept || !out) { free(out); return; }
+    if (!ok || !kept || !out) {
+        free(out);
+        quest_mapping_identity(enc);
+        return;
+    }
     free(enc->tab[RB_TAB_QUEST_FLOW].data);
     enc->tab[RB_TAB_QUEST_FLOW].data = out;
     enc->tab[RB_TAB_QUEST_FLOW].size = out_len;
     if (!rb_tr2_parse(out, out_len, &enc->tab[RB_TAB_QUEST_FLOW].tr2)) {
         free(out); enc->tab[RB_TAB_QUEST_FLOW].data = NULL; enc->tab[RB_TAB_QUEST_FLOW].size = 0;
         enc->tab[RB_TAB_QUEST_FLOW].present = false;
+        memset(enc->quest_view_to_source, 0, sizeof(enc->quest_view_to_source));
+        memset(enc->quest_source_to_view, 0, sizeof(enc->quest_source_to_view));
     }
 }
 
@@ -3608,6 +3728,8 @@ void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit)
             !edit->overrides[i].donor_mission && !edit->overrides[i].donor_class) any_add = true;
     if (any_del || any_add || (plan.active && plan.has_delete))
         preview_filter_quest_flow(enc, edit, &plan);
+    else
+        quest_mapping_identity(enc);
     if (enc->tab[RB_TAB_EN_BASE].present) {
         RbTr2 *t = &enc->tab[RB_TAB_EN_BASE].tr2;
         int disp = rb_tr2_column(t, "en_base_display_name");

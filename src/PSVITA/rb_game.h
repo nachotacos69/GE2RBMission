@@ -60,6 +60,12 @@ typedef struct {
     bool bgm_present;
     uint32_t bgm[5];
     unsigned reserve_points;  /* 48 / Parameter_tbl[1]; 0 = no reserve pool */
+    /* Live quest_flow preview mapping. View IDs are the final compacted row
+     * IDs shown in the UI and written on build; source IDs identify the
+     * stock/synthetic row used by project overrides. */
+    uint8_t quest_view_to_source[256];
+    uint8_t quest_source_to_view[256];
+    uint8_t quest_source_present[256];
 } RbEncounter;
 
 
@@ -118,6 +124,9 @@ void rb_game_encounter_apply_scope(RbEncounter *enc, const RbEdit *edit,
 bool rb_game_encounter_load(RbGame *game, uint16_t mission_id, RbEncounter *out,
                             char *error, size_t error_cap);
 void rb_game_encounter_apply_view(RbEncounter *enc, const RbEdit *edit);
+uint32_t rb_game_quest_source_id(const RbEncounter *enc, uint32_t view_id);
+uint32_t rb_game_quest_view_id(const RbEncounter *enc, uint32_t source_id);
+uint32_t rb_game_quest_next_source_id(const RbEncounter *enc);
 void rb_game_encounter_free(RbEncounter *enc);
 
 typedef struct {

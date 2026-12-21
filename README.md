@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.19` is a standalone PS Vita homebrew editor for the North American
+Build `00.20` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.19.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.20.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -158,8 +158,11 @@ rapid tapping.
   would lose every goal/spawn row. **Triangle** deletes the selected spawn row
   (added rows are removed immediately; stock rows clear later prerequisite
   references and remaining rows/prerequisites are renumbered/remapped);
-  **Square** restores explicitly deleted stock spawn rows. Deleted rows and
-  remapped class IDs are shown in the live preview.
+  **Square** restores explicitly deleted stock spawn rows. Deleted rows,
+  compacted row IDs, prerequisites and remapped class IDs are shown in the
+  live preview exactly as they will be written, while edits are mapped back
+  to the original/synthetic source row so class deletion/replacement no longer
+  jumbles the list or drops edited values.
 - **Survival mission creation and phase chains**: the mission editor has a
   bottom **Create Survival Mission / Survival Mission Chain** row after
   Mission BGM. Phase 1 is the current mission; **Select** adds a free unlinked
@@ -348,7 +351,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.19.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.20.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

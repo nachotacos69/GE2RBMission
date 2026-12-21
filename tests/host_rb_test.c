@@ -132,6 +132,8 @@ int main(void)
     pv_edit.id = 562; pv_edit.enemy_dirty = 1; pv_edit.class_op_count = 1;
     pv_edit.class_ops[0] = (RbClassOp){2, 2, 0, 0};
     pv_edit.deleted_quests[1] = 1;
+    uint8_t pv_explicit_class = 2; /* new-roster slot 2; old class 2 was deleted */
+    rb_override_set(&pv_edit, RB_TAB_QUEST_FLOW, 2, 12, 0, &pv_explicit_class, 1);
     if (!rb_quest_add_save(&pv_edit, 5, &addq)) { printf("preview quest add failed\n"); return 1; }
     if (!pv || !rb_game_encounter_load(&g, 562, pv, err, sizeof(err))) {
         printf("preview load fail: %s\n", err); free(pv); return 1;
@@ -142,10 +144,57 @@ int main(void)
     }
     if (!pv->tab[RB_TAB_EN_BASE].present || !pv->tab[RB_TAB_QUEST_FLOW].present ||
         pv->tab[RB_TAB_EN_BASE].tr2.count != 2 || pv->tab[RB_TAB_QUEST_FLOW].tr2.count != 3 ||
-        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 5) < 0) {
+        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 1) < 0 ||
+        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 2) < 0 ||
+        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 3) < 0 ||
+        rb_tr2_row_index(&pv->tab[RB_TAB_QUEST_FLOW].tr2, 5) >= 0 ||
+        rb_game_quest_source_id(pv, 1) != 2 || rb_game_quest_source_id(pv, 2) != 3 ||
+        rb_game_quest_source_id(pv, 3) != 5 || rb_game_quest_view_id(pv, 5) != 3 ||
+        rb_game_quest_view_id(pv, 1) != 0 || rb_game_quest_next_source_id(pv) != 6) {
         printf("preview transform mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
     }
+    {
+        RbTr2 *qt = &pv->tab[RB_TAB_QUEST_FLOW].tr2;
+        int cc = rb_tr2_column(qt, "quest_flow_enemy_entry_class_id");
+        int cr = rb_tr2_column(qt, "quest_flow_start_reaching_quest_ids");
+        uint32_t clen = 0, prlen = 0;
+        const uint8_t *cl = rb_tr2_cell(qt, cc, 0, &clen);
+        const uint8_t *pr = rb_tr2_cell(qt, cr, 0, &prlen);
+        if (!cl || clen < 1 || cl[0] != 2) {
+            printf("preview explicit class remap mismatch\n");
+            rb_game_encounter_free(pv); free(pv); return 1;
+        }
+        if (!pr || prlen != 0) {
+            printf("preview prerequisite cleanup mismatch\n");
+            rb_game_encounter_free(pv); free(pv); return 1;
+        }
+    }
     rb_game_encounter_free(pv); free(pv);
+
+    /* Deleting a stock quest row must compact view IDs and remap surviving
+     * prerequisite references exactly like build output. */
+    RbEncounter *pv2 = calloc(1, sizeof(*pv2));
+    RbEdit pv2_edit; memset(&pv2_edit, 0, sizeof(pv2_edit));
+    pv2_edit.id = 562; pv2_edit.deleted_quests[1] = 1;
+    if (!pv2 || !rb_game_encounter_load(&g, 562, pv2, err, sizeof(err))) {
+        printf("preview2 load fail: %s\n", err); free(pv2); return 1;
+    }
+    rb_game_encounter_apply_view(pv2, &pv2_edit);
+    {
+        RbTr2 *qt = &pv2->tab[RB_TAB_QUEST_FLOW].tr2;
+        int cr = rb_tr2_column(qt, "quest_flow_start_reaching_quest_ids");
+        int cs = rb_tr2_column(qt, "quest_flow_start_reaching_quest_states");
+        uint32_t rl = 0, sl = 0;
+        const uint8_t *rp = qt ? rb_tr2_cell(qt, cr, 0, &rl) : NULL;
+        const uint8_t *sp = qt ? rb_tr2_cell(qt, cs, 0, &sl) : NULL;
+        if (!qt || qt->count != 3 || rb_game_quest_source_id(pv2, 1) != 2 ||
+            rb_game_quest_source_id(pv2, 2) != 3 || rb_game_quest_source_id(pv2, 3) != 4 ||
+            !rp || rl != 1 || rp[0] != 3 || !sp || sl != 1 || sp[0] != 4) {
+            printf("preview compaction/prerequisite remap mismatch\n");
+            rb_game_encounter_free(pv2); free(pv2); return 1;
+        }
+    }
+    rb_game_encounter_free(pv2); free(pv2);
 
     /* Survival mission creation: current mission 567 is phase 1, 568/569 follow. */
     RbEdit *sv = &edits[3];

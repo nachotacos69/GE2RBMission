@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.19"
+#define BUILD_VERSION "00.20"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -2665,17 +2665,21 @@ static uint32_t roster_first_family(const RbClassOption *opts, unsigned opt_coun
     return 0;
 }
 
-static void quest_neutralize_inactive_overrides(RbEdit *ed, uint32_t row, const RbTr2 *t,
+static bool quest_neutralize_inactive_overrides(RbEdit *ed, uint32_t source_id,
+                                                uint32_t row_index, const RbTr2 *t,
                                                 unsigned reserve_points)
 {
+    bool changed = false;
     for (unsigned i = 0; i < ed->override_count; ++i) {
         RbOverride *ov = &ed->overrides[i];
-        if (ov->table != RB_TAB_QUEST_FLOW || ov->row != row ||
+        if (ov->table != RB_TAB_QUEST_FLOW || ov->row != source_id ||
             ov->donor_mission || ov->donor_class || ov->column >= 20) continue;
-        if (!quest_col_disabled(t, row, ov->column, reserve_points)) continue;
+        if (!quest_col_disabled(t, row_index, ov->column, reserve_points)) continue;
         memset(ov->value, 0, sizeof(ov->value));
         if (ov->column == 2 || ov->column == 3 || ov->column == 14) ov->size = 1;
+        changed = true;
     }
+    return changed;
 }
 
 static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigned opt_count,
@@ -2690,20 +2694,8 @@ static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigne
         snprintf(status, sizeof(status), "Override limit reached; remove an added spawn or edit slot.");
         return false;
     }
-    RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
-    uint32_t max_id = 0;
-    for (uint32_t r = 0; r < t->count; ++r) {
-        uint32_t id = rd32_local(t, r);
-        if (id > max_id) max_id = id;
-    }
-    for (unsigned i = 0; i < working.override_count && i < RB_MAX_OVERRIDES; ++i) {
-        const RbOverride *ov = &working.overrides[i];
-        if (ov->table == RB_TAB_QUEST_FLOW && ov->column == RB_QUEST_ADD_COLUMN &&
-            !ov->donor_mission && !ov->donor_class && ov->row > max_id) max_id = ov->row;
-    }
-    for (unsigned q = 1; q < 256; ++q)
-        if (working.deleted_quests[q] && q > max_id) max_id = q;
-    if (max_id >= 255) {
+    uint32_t next_id = rb_game_quest_next_source_id(enc);
+    if (!next_id || next_id > 255) {
         snprintf(status, sizeof(status), "Quest row IDs are full (max 255).");
         return false;
     }
@@ -2711,7 +2703,7 @@ static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigne
     if (!choose_spawn_class(opts, opt_count, 0, &chosen)) return false;
     RbQuestRowDef q;
     memset(&q, 0, sizeof(q));
-    q.id = max_id + 1;
+    q.id = next_id;
     q.start_cond = 1;
     q.climax_cond = 1;
     q.end_cond = 4;
@@ -2730,7 +2722,7 @@ static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigne
     return true;
 }
 
-static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
+static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
                            const RbClassOption *opts, unsigned opt_count)
 {
     int cur = 0;
@@ -2738,13 +2730,14 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
     for (;;) {
         if (!enc->tab[RB_TAB_QUEST_FLOW].present) return;
         RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
-        int row = rb_tr2_row_index(t, row_id);
+        uint32_t view_id = rb_game_quest_view_id(enc, source_id);
+        int row = view_id ? rb_tr2_row_index(t, view_id) : -1;
         if (row < 0) return;
         RbQuestRowDef qdef;
-        bool is_added = rb_quest_add_find(&working, row_id, &qdef);
+        bool is_added = rb_quest_add_find(&working, source_id, &qdef);
         ui_begin();
         char title[180];
-        snprintf(title, sizeof(title), "Quest %u — rule editor%s", row_id,
+        snprintf(title, sizeof(title), "Quest %u — rule editor%s", view_id,
                  is_added ? " (added spawn)" : "");
         ui_text_box(28, 12, 900, 30, 22, GOLD, title);
         ui_text_box(28, 40, 900, 18, 13, MUTED,
@@ -2797,8 +2790,20 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
             int c_start = rb_tr2_column(t, "quest_flow_start_condition");
             if (c_start >= 0) cell_u16(t, c_start, (uint32_t)row, 0, &start_cond);
             bool prereq_required = (start_cond == 4 || start_cond == 6);
-            if (quest_edit_prereqs(t, row_id, pids, pstates, &pcount, prereq_required)) {
-                if (quest_save_prereqs(&working, is_added, row_id, &qdef, pids, pstates, pcount)) {
+            if (quest_edit_prereqs(t, view_id, pids, pstates, &pcount, prereq_required)) {
+                uint8_t src_ids[6], src_states[6];
+                unsigned src_n = 0;
+                bool map_ok = true;
+                for (unsigned k = 0; k < pcount && k < 6; ++k) {
+                    uint32_t sid = rb_game_quest_source_id(enc, pids[k]);
+                    if (!sid) { map_ok = false; break; }
+                    src_ids[src_n] = (uint8_t)sid;
+                    src_states[src_n] = pstates[k];
+                    ++src_n;
+                }
+                if (map_ok &&
+                    quest_save_prereqs(&working, is_added, source_id, &qdef,
+                                       src_ids, src_states, src_n)) {
                     if (is_added) quest_def_normalize(&qdef, enc->reserve_points);
                     changed = true;
                 } else {
@@ -2829,11 +2834,11 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                 if ((q & SCE_CTRL_CROSS) && enc->volume_count) {
                     if (is_added) {
                         snprintf(qdef.volume, sizeof(qdef.volume), "%s", enc->volumes[vsel]);
-                        if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                        if (rb_quest_add_save(&working, source_id, &qdef)) changed = true;
                     } else {
                         size_t n = strlen(enc->volumes[vsel]) + 1;
                         if (n <= RB_OVERRIDE_BYTES &&
-                            rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 14, 0,
+                            rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 14, 0,
                                             enc->volumes[vsel], (unsigned)n)) changed = true;
                     }
                     break;
@@ -2852,15 +2857,15 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                     qdef.class_id = (uint8_t)nv;
                     if (qdef.number > lim) qdef.number = (uint8_t)lim;
                     quest_def_normalize(&qdef, enc->reserve_points);
-                    if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                    if (rb_quest_add_save(&working, source_id, &qdef)) changed = true;
                 } else {
                     uint8_t b = (uint8_t)nv;
-                    bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 12, 0, &b, 1);
+                    bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 12, 0, &b, 1);
                     uint8_t oldnum = 0;
                     cell_u8(t, 13, (uint32_t)row, 0, &oldnum);
                     if (okc && oldnum > lim) {
                         uint8_t nl = (uint8_t)lim;
-                        okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 13, 0, &nl, 1);
+                        okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 13, 0, &nl, 1);
                     }
                     if (okc) changed = true;
                 }
@@ -2892,10 +2897,10 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
             if (nf && choose_value_picker("Family quota family (roster families)", lptr, vals, nf, cv, &nv)) {
                 if (is_added) {
                     qdef.defeat_family = (uint8_t)nv;
-                    if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                    if (rb_quest_add_save(&working, source_id, &qdef)) changed = true;
                 } else {
                     uint8_t b = (uint8_t)nv;
-                    if (rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 10, 0, &b, 1)) changed = true;
+                    if (rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 10, 0, &b, 1)) changed = true;
                 }
             }
         } else if (cur < (int)t->fields) {
@@ -2923,7 +2928,9 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                         if (!pre_n) {
                             for (uint32_t rr = 0; rr < t->count; ++rr) {
                                 uint32_t rid = rd32_local(t, rr);
-                                if (rid && rid <= 255 && rid != row_id) { auto_pre_id = (uint8_t)rid; break; }
+                                if (!rid || rid > 255 || rid == view_id) continue;
+                                uint32_t sid = rb_game_quest_source_id(enc, rid);
+                                if (sid) { auto_pre_id = (uint8_t)sid; break; }
                             }
                             if (auto_pre_id) auto_prereq = true;
                             else {
@@ -2976,8 +2983,8 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                         char current_time[64];
                         format_ticks_seconds(v, current_time, sizeof(current_time));
                         snprintf(ttl, sizeof(ttl), "%s row %u — %s; enter ticks",
-                                 quest_col_label(cur), row_id, current_time);
-                    } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), row_id);
+                                 quest_col_label(cur), view_id, current_time);
+                    } else snprintf(ttl, sizeof(ttl), "%s (row %u)", quest_col_label(cur), view_id);
                     picked = number_prompt(ttl, v, &nv);
                     if (picked) {
                         uint32_t max_ticks = (working.time ? working.time : 5999u) * 30u;
@@ -3018,22 +3025,22 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
                         if (auto_defeat_num) qdef.defeat_number = auto_def_num;
                         if (auto_family) qdef.defeat_family = auto_fam;
                         quest_def_normalize(&qdef, enc->reserve_points);
-                        if (rb_quest_add_save(&working, row_id, &qdef)) changed = true;
+                        if (rb_quest_add_save(&working, source_id, &qdef)) changed = true;
                     } else {
                         uint8_t bytes[4] = {(uint8_t)nv, (uint8_t)(nv >> 8), (uint8_t)(nv >> 16), (uint8_t)(nv >> 24)};
-                        bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, cur, 0, bytes, width);
+                        bool okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, cur, 0, bytes, width);
                         if (okc && auto_prereq) {
                             uint8_t id = auto_pre_id, st = auto_pre_state;
-                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 2, 0, &id, 1) &&
-                                  rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 3, 0, &st, 1);
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 2, 0, &id, 1) &&
+                                  rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 3, 0, &st, 1);
                         }
                         if (okc && auto_defeat_num) {
                             uint8_t dn = auto_def_num;
-                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 9, 0, &dn, 1);
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 9, 0, &dn, 1);
                         }
                         if (okc && auto_family) {
                             uint8_t fm = auto_fam;
-                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, row_id, 10, 0, &fm, 1);
+                            okc = rb_override_set(&working, RB_TAB_QUEST_FLOW, source_id, 10, 0, &fm, 1);
                         }
                         if (okc) changed = true;
                     }
@@ -3042,26 +3049,26 @@ static void edit_quest_row(RbEncounter *enc, uint32_t row_id,
         }
         if (changed) {
             working.enemy_dirty = 1; working_dirty = true;
+            if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+                snprintf(status, sizeof(status), "%s", err);
+                continue;
+            }
             if (is_added) {
-                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
-                    snprintf(status, sizeof(status), "%s", err);
-                else snprintf(status, sizeof(status), "Added spawn rule updated.");
+                snprintf(status, sizeof(status), "Added spawn rule updated.");
             } else {
-                if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working, err, sizeof(err))) {
-                    snprintf(status, sizeof(status), "%s", err);
-                } else {
-                    t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
-                    int rr = rb_tr2_row_index(t, row_id);
-                    if (rr >= 0) {
-                        quest_neutralize_inactive_overrides(&working, row_id, t, enc->reserve_points);
-                        if (!refresh_encounter_table(enc, RB_TAB_QUEST_FLOW, &working,
-                                                     err, sizeof(err))) {
-                            snprintf(status, sizeof(status), "%s", err);
-                            continue;
-                        }
+                uint32_t nview = rb_game_quest_view_id(enc, source_id);
+                int rr = nview ? rb_tr2_row_index(&enc->tab[RB_TAB_QUEST_FLOW].tr2, nview) : -1;
+                if (rr >= 0 &&
+                    quest_neutralize_inactive_overrides(&working, source_id, (uint32_t)rr,
+                                                        &enc->tab[RB_TAB_QUEST_FLOW].tr2,
+                                                        enc->reserve_points)) {
+                    if (!reload_encounter(enc, edit_module_mission(&working), &working,
+                                          err, sizeof(err))) {
+                        snprintf(status, sizeof(status), "%s", err);
+                        continue;
                     }
-                    snprintf(status, sizeof(status), "Quest rule updated.");
                 }
+                snprintf(status, sizeof(status), "Quest rule updated.");
             }
         }
     }
@@ -3134,54 +3141,61 @@ static void open_spawns_screen(void)
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
         if (p & SCE_CTRL_DOWN) { if (sel + 1 < t->count) ++sel; }
         if ((p & SCE_CTRL_CROSS) && t->count) {
-            uint32_t row_id = rd32_local(t, sel);
-            edit_quest_row(enc, row_id, opts, opt_count);
+            uint32_t view_id = rd32_local(t, sel);
+            uint32_t source_id = rb_game_quest_source_id(enc, view_id);
+            if (source_id) edit_quest_row(enc, source_id, opts, opt_count);
+            else snprintf(status, sizeof(status), "Cannot resolve quest row Q%u in this view.", view_id);
         }
         if ((p & SCE_CTRL_SELECT) && t->count) {
-            uint32_t new_id = 0;
-            if (quest_add_spawn(enc, opts, opt_count, &new_id)) {
+            uint32_t new_source = 0;
+            if (quest_add_spawn(enc, opts, opt_count, &new_source)) {
                 working.enemy_dirty = 1; working_dirty = true;
                 if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
                     snprintf(status, sizeof(status), "%s", err);
                 } else {
+                    uint32_t new_view = rb_game_quest_view_id(enc, new_source);
                     RbTr2 *nt = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
-                    for (uint32_t r = 0; r < nt->count; ++r)
-                        if (rd32_local(nt, r) == new_id) { sel = r; break; }
-                    snprintf(status, sizeof(status), "Added spawn row Q%u; edit its class, count, volume and rules.", new_id);
-                    edit_quest_row(enc, new_id, opts, opt_count);
+                    if (new_view)
+                        for (uint32_t r = 0; r < nt->count; ++r)
+                            if (rd32_local(nt, r) == new_view) { sel = r; break; }
+                    snprintf(status, sizeof(status),
+                             "Added spawn row Q%u; edit its class, count, volume and rules.",
+                             new_view ? new_view : new_source);
+                    edit_quest_row(enc, new_source, opts, opt_count);
                 }
             }
         }
         if ((p & SCE_CTRL_TRIANGLE) && t->count) {
-            uint32_t row_id = rd32_local(t, sel);
+            uint32_t view_id = rd32_local(t, sel);
+            uint32_t source_id = rb_game_quest_source_id(enc, view_id);
             RbQuestRowDef qdef;
-            if (rb_quest_add_find(&working, row_id, &qdef)) {
+            if (source_id && rb_quest_add_find(&working, source_id, &qdef)) {
                 if (confirm_yesno("Remove this added spawn row?")) {
-                    rb_quest_add_remove(&working, row_id);
-                    working.deleted_quests[row_id] = 0;
+                    rb_quest_add_remove(&working, source_id);
+                    working.deleted_quests[source_id] = 0;
                     working.enemy_dirty = 1; working_dirty = true;
                     if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
                         snprintf(status, sizeof(status), "%s", err);
                     } else {
-                        snprintf(status, sizeof(status), "Added spawn row Q%u removed.", row_id);
+                        snprintf(status, sizeof(status), "Added spawn row Q%u removed.", view_id);
                         if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
                     }
                 }
-            } else if (row_id >= 256) {
-                snprintf(status, sizeof(status), "Spawn row Q%u is outside the deletable draft range.", row_id);
+            } else if (!source_id) {
+                snprintf(status, sizeof(status), "Cannot resolve spawn row Q%u.", view_id);
             } else if (t->count <= 1) {
                 snprintf(status, sizeof(status), "Cannot delete the last remaining spawn row.");
             } else {
                 char msg[220];
                 snprintf(msg, sizeof(msg),
-                         "Delete spawn row Q%u from quest_flow? Later prerequisites that reference it are cleared.", row_id);
+                         "Delete spawn row Q%u from quest_flow? Later prerequisites that reference it are cleared.", view_id);
                 if (confirm_yesno(msg)) {
-                    working.deleted_quests[row_id] = 1;
+                    working.deleted_quests[source_id] = 1;
                     working.enemy_dirty = 1; working_dirty = true;
                     if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
                         snprintf(status, sizeof(status), "%s", err);
                     } else {
-                        snprintf(status, sizeof(status), "Spawn row Q%u deleted.", row_id);
+                        snprintf(status, sizeof(status), "Spawn row Q%u deleted.", view_id);
                         if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
                     }
                 }

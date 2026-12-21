@@ -662,3 +662,24 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   `tests/host_rb_test.c` + `tests/host_validate.py`,
   `tests/test_ge2rb_formats.py`, user-project rebuild, and `make` publishing
   00.19.
+
+## 2026-12-21 editor build 00.20 — quest-flow preview/source ID mapping fix
+
+- Fixed quest-flow jumbling after enemy class delete/add/replace: the live
+  preview now mirrors build exactly, deleting class-removed quest rows,
+  compacting surviving row IDs 1..N, remapping prerequisites and appending
+  synthetic rows at final IDs. Explicit class overrides are no longer treated
+  as deleted/remapped old class IDs during preview; they stay on the edited
+  target slot like build.
+- Added source/view quest ID mapping (`quest_view_to_source`,
+  `quest_source_to_view`, `quest_source_present`) to `RbEncounter`. The spawns
+  UI displays final compacted Q indices, resolves selected rows back to their
+  stock/synthetic source ID for overrides, deleted flags and prerequisites,
+  and reloads the full encounter view after every edit instead of applying
+  overrides onto a mutated preview table. New spawn source IDs come from the
+  next unused ID across all stock (including class-deleted) and added rows, so
+  they can no longer collide with hidden deleted rows.
+- Host regression covers preview class deletion with an explicit class
+  override, row compaction, prerequisite cleanup/remap, added-row final IDs and
+  source/view mapping. Verified host build/validation, format tests, and
+  `make` publishing 00.20.
