@@ -40,6 +40,47 @@ def assert_inline_tables(module):
                     module.label, lang, group, entry.label, hex(rel), stored, hex(lo), hex(hi))
 
 
+def field_route_files(game, mission_ids):
+    """Map route/stbl label -> payload set for every model in field missions."""
+    if isinstance(mission_ids, int):
+        mission_ids = [mission_ids]
+    files = {}
+    seen_modules = set()
+    for mission_id in mission_ids:
+        module = game.mission_module(mission_id)
+        if module.label in seen_modules:
+            continue
+        seen_modules.add(module.label)
+        for entry in module.entries[0][2]:
+            if not (entry.label.startswith('MS_') and entry.label.endswith('.res')):
+                continue
+            model = module.child(entry)
+            for item in model.entries[0][2]:
+                if item.label.endswith('.fpth') or item.label.endswith('.stbl'):
+                    files.setdefault(item.label, set()).add(model.read_entry(item))
+    return files
+
+
+def assert_model_paths_from_field(module, field_files):
+    slots = struct.unpack(
+        f'<{len(module.read_entry(module.find(0, 5, "EnemyList_tbl"))) // 4}I',
+        module.read_entry(module.find(0, 5, 'EnemyList_tbl')))
+    seen = 0
+    for slot in slots:
+        entry = module.entries[0][2][slot]
+        if not (entry.label.startswith('MS_') and entry.label.endswith('.res')):
+            continue
+        model = module.child(entry)
+        assert_inline_tables(model)
+        for item in model.entries[0][2]:
+            if item.label.endswith('.fpth') or item.label.endswith('.stbl'):
+                assert item.label in field_files, (module.label, entry.label, item.label)
+                assert model.read_entry(item) in field_files[item.label], (
+                    module.label, entry.label, item.label)
+                seen += 1
+    assert seen > 0
+
+
 def main(root):
     with GameTree(root) as g:
         tables = [Kst(g.db.read_entry(g.db.find(lang, 2, 'mission.kst')), 312)
@@ -108,6 +149,7 @@ def main(root):
         twin = g.mission_module(21315)
         assert twin.label.endswith('1298_EDEN_after_Custom01.res')
         assert_inline_tables(twin)
+        assert_model_paths_from_field(twin, field_route_files(g, 1031))
         assert any(e.label == 'Field_226.ixo' for e in twin.entries[0][2])
         for lang in range(3):
             assert struct.unpack('<5I', twin.read_entry(twin.find(lang, 5, 'FieldBgm_tbl'))) == (209, 36, 264, 38, 39)
@@ -263,17 +305,26 @@ def main(root):
         # Cross-field model routes/patrol tables must be adapted to target field 4.
         donor_mod = g.mission_module(562)
         target_mod = g.mission_module(21128)
+        field4_files = field_route_files(g, [mid for mid, row in tables[0].rows.items()
+                                                if row[7] == 4 and mid < 30000])
+        assert_model_paths_from_field(target_mod, field4_files)
         for label in ('MS_105N_zako_walker.res', 'MS_101N_ouga.res'):
             dm = donor_mod.child(next(e for e in donor_mod.entries[0][2] if e.label == label))
             tm = target_mod.child(next(e for e in target_mod.entries[0][2] if e.label == label))
-            dl = sorted(e.label for e in dm.entries[0][2])
-            tl = sorted(e.label for e in tm.entries[0][2])
+            dl = sorted(e.label for e in dm.entries[0][2] if not e.label.endswith(('.fpth', '.stbl')))
+            tl = sorted(e.label for e in tm.entries[0][2] if not e.label.endswith(('.fpth', '.stbl')))
             assert dl == tl, (label, dl, tl)
             assert any(e.label.endswith('.fpth') for e in tm.entries[0][2])
             assert any(e.label.endswith('.stbl') for e in tm.entries[0][2])
             dp = next(e for e in dm.entries[0][2] if e.label.endswith('.fpth'))
             tp = next(e for e in tm.entries[0][2] if e.label.endswith('.fpth'))
             assert dm.read_entry(dp) != tm.read_entry(tp), label
+        zako_walker = target_mod.child(next(e for e in target_mod.entries[0][2]
+                                           if e.label == 'MS_105N_zako_walker.res'))
+        assert [(e.label, zako_walker.read_entry(e)) for e in zako_walker.entries[0][2][:3]] == [
+            ('Zako.fpth', next(iter(field4_files['Zako.fpth']))),
+            ('1t13.stbl', next(iter(field4_files['1t13.stbl']))),
+            ('nil.stbl', next(iter(field4_files['nil.stbl'])))]
         for lang in range(3):
             assert len(edited.entries[lang][2]) == 55
             assert edited.entries[lang][2][51].label == 'MS_105N_zako_walker.res'

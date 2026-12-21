@@ -1,4 +1,5 @@
-/* Port of src/PSP/keyboard.c: same pages, actions and button assignments.
+/* Port of src/PSP/keyboard.c: same pages, actions and button assignments,
+ * plus touch input and accelerated backspace/clear handling.
  * Keep drawing/presenting each frame. No system-dialog or UTF-16 lifecycle. */
 #include "keyboard.h"
 #include "ui.h"
@@ -6,6 +7,7 @@
 
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/touch.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +17,25 @@
 #define INK 0xff0b111au
 #define FOCUS 0xffa4ddf1u
 #define PANEL 0xff1d222au
+#define DIMC 0xff5b6577u
+#define MUTED 0xff92a3bbu
+
+#define KB_CHAR_X 36
+#define KB_CHAR_Y 200
+#define KB_CHAR_W 80
+#define KB_CHAR_H 46
+#define KB_STEP_X 90
+#define KB_STEP_Y 52
+#define KB_ACTION_X 30
+#define KB_ACTION_Y 408
+#define KB_ACTION_W 174
+#define KB_ACTION_H 42
+#define KB_ACTION_STEP 180
+#define KB_CTRL_Y 456
+#define KB_CTRL_H 34
+
+enum { KB_ACT_SPACE = 0, KB_ACT_NEWLINE, KB_ACT_KEEP, KB_ACT_CANCEL, KB_ACT_CLEAR, KB_ACT_COUNT };
+enum { KB_CTRL_SYMBOLS = 0, KB_CTRL_SHIFT, KB_CTRL_CAPS, KB_CTRL_BACKSPACE, KB_CTRL_COUNT };
 
 static size_t before(const char *s, size_t caret)
 {
@@ -28,10 +49,34 @@ static size_t after(const char *s, size_t caret)
     return caret;
 }
 
+static bool touch_position(int *ox, int *oy, int *width, int *height)
+{
+    SceTouchData td;
+    memset(&td, 0, sizeof(td));
+    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) < 0 || td.reportNum == 0) return false;
+    SceTouchPanelInfo panel;
+    memset(&panel, 0, sizeof(panel));
+    int ax0 = 0, ay0 = 0, ax1 = 1919, ay1 = 1087;
+    if (sceTouchGetPanelInfo(SCE_TOUCH_PORT_FRONT, &panel) >= 0 &&
+        panel.maxAaX > panel.minAaX && panel.maxAaY > panel.minAaY) {
+        ax0 = panel.minAaX; ay0 = panel.minAaY;
+        ax1 = panel.maxAaX; ay1 = panel.maxAaY;
+    }
+    int rx = td.report[0].x, ry = td.report[0].y;
+    int x = (rx - ax0) * 960 / (ax1 - ax0 + 1);
+    int y = (ry - ay0) * 544 / (ay1 - ay0 + 1);
+    if (x < 0) x = 0;
+    if (x > 959) x = 959;
+    if (y < 0) y = 0;
+    if (y > 543) y = 543;
+    *ox = x; *oy = y; *width = 960; *height = 544;
+    return true;
+}
+
 bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
 {
     static const char *pages[] = {"1234567890abcdefghijklmnopqrstuvwxyz.,-!", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"};
-    static const char *actions[] = {"Space", "New line", "Keep", "Cancel"};
+    static const char *actions[] = {"Space", "New line", "Keep", "Cancel", "Clear"};
     char s[1024], preview[1028], caption[80];
     if (!target || !capacity || capacity > sizeof(s)) return false;
     size_t len = strnlen(target, capacity), caret = len;
@@ -41,40 +86,60 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
     bool caps = false, shift = false;
     SceCtrlData pad = {.lx = 128, .ly = 128};
     sceCtrlPeekBufferPositive(0, &pad, 1);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     uint32_t previous = pad.buttons, last_held = 0;
     uint64_t repeat_at = 0;
+    bool touch_prev = false, touch_backspace_held = false;
+    uint64_t touch_backspace_start = 0, touch_backspace_repeat = 0;
+    bool delete_active = false;
+    uint64_t delete_start = 0;
     log_write("Keyboard open: %s capacity=%u multiline=%d", title, (unsigned)capacity, multiline);
     for (;;) {
         const char *keys = pages[page];
         unsigned count = (unsigned)strlen(keys);
+        unsigned rows = (count + 9) / 10;
         ui_begin();
-        ui_text_box(30, 20, 630, 30, 22, GOLD, title);
+        ui_text_box(30, 18, 630, 30, 22, GOLD, title);
         snprintf(caption, sizeof(caption), "%u / %u bytes", (unsigned)len, (unsigned)(capacity - 1));
-        ui_text_box(714, 24, 220, 26, 18, TEXT, caption);
-        ui_fill(28, 62, 904, 130, FOCUS);
+        ui_text_box(714, 22, 220, 26, 18, TEXT, caption);
+        ui_fill(28, 58, 904, 132, FOCUS);
         /* Show a UTF-8-aligned window around the caret for long briefings. */
         size_t first = caret > 170 ? caret - 170 : 0;
         while (first < caret && ((unsigned char)s[first] & 0xc0) == 0x80) ++first;
         size_t n = caret - first;
         memcpy(preview, s + first, n); preview[n++] = '|';
         memcpy(preview + n, s + caret, len - caret + 1);
-        ui_text_box(42, 76, 868, 108, 20, INK, preview);
+        ui_text_box(42, 70, 868, 112, 20, INK, preview);
         for (unsigned i = 0; i < count; ++i) {
-            int x = 36 + i % 10 * 90, y = 206 + i / 10 * 52;
+            int x = KB_CHAR_X + (int)(i % 10) * KB_STEP_X;
+            int y = KB_CHAR_Y + (int)(i / 10) * KB_STEP_Y;
             char ch = keys[i];
             if (caps != shift && ch >= 'a' && ch <= 'z') ch -= 32;
             char label[2] = {ch, 0};
-            ui_fill(x, y, 80, 46, key == i ? FOCUS : PANEL);
+            ui_fill(x, y, KB_CHAR_W, KB_CHAR_H, key == i ? FOCUS : PANEL);
             ui_text_box(x + 28, y + 10, 42, 30, 24, key == i ? INK : TEXT, label);
         }
-        for (unsigned i = 0; i < 4; ++i) {
-            if (i == 1 && !multiline) continue;
-            int x = 36 + i * 224;
-            ui_fill(x, 416, 214, 46, key == 40 + i ? FOCUS : PANEL);
-            ui_text_box(x + 20, 428, 180, 28, 20, key == 40 + i ? INK : TEXT, actions[i]);
+        for (unsigned i = 0; i < KB_ACT_COUNT; ++i) {
+            int x = KB_ACTION_X + (int)i * KB_ACTION_STEP;
+            bool enabled = i != KB_ACT_NEWLINE || multiline;
+            bool focused = key == 40 + i;
+            ui_fill(x, KB_ACTION_Y, KB_ACTION_W, KB_ACTION_H,
+                    focused ? FOCUS : PANEL);
+            ui_text_box(x + 18, KB_ACTION_Y + 9, KB_ACTION_W - 28, 28, 20,
+                        !enabled ? DIMC : focused ? INK : TEXT, actions[i]);
         }
-        ui_text_box(30, 480, 904, 28, 18, GOLD, "Cross input    Circle delete    L/R caret    Start keep");
-        ui_text_box(30, 510, 904, 26, 16, TEXT, "Select symbols    Square shift    Triangle caps    Choose Cancel to discard");
+        static const char *ctrls[] = {"Symbols", "Shift", "Caps", "Delete"};
+        for (unsigned i = 0; i < KB_CTRL_COUNT; ++i) {
+            int x = 24 + (int)i * 128;
+            ui_fill(x, KB_CTRL_Y, 120, KB_CTRL_H, PANEL);
+            ui_text_box(x + 12, KB_CTRL_Y + 6, 104, 24, 17, TEXT, ctrls[i]);
+        }
+        ui_text_box(548, KB_CTRL_Y + 7, 380, 24, 15, GOLD,
+                    "Cross input  Circle delete  Start keep");
+        ui_text_box(24, 502, 912, 20, 15, TEXT,
+                    "Touch keys/actions/Delete/Clear   Square shift  Triangle caps  Select symbols");
+        ui_text_box(24, 522, 912, 18, 13, MUTED,
+                    "L/R caret   Hold Circle/Delete to erase faster   Clear removes all text");
         ui_present();
         if (sceCtrlPeekBufferPositive(0, &pad, 1) < 0) { log_error("Keyboard controller read failed"); return false; }
         uint32_t held = pad.buttons;
@@ -82,13 +147,82 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
         if (pad.ly > 215) held |= SCE_CTRL_DOWN;
         if (pad.lx < 40) held |= SCE_CTRL_LEFT;
         if (pad.lx > 215) held |= SCE_CTRL_RIGHT;
-        uint32_t p = held & ~previous;
+        uint32_t prev_held = previous;
+        uint32_t edge = held & ~prev_held;
+        uint32_t p = edge;
         uint32_t repeat = held & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT |
                                   SCE_CTRL_CIRCLE | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER);
         uint64_t now = sceKernelGetProcessTimeWide();
-        if (repeat != last_held) { last_held = repeat; repeat_at = now + 320000; }
-        else if (repeat && now >= repeat_at) { p |= repeat; repeat_at = now + 85000; }
+        if (repeat != last_held) {
+            last_held = repeat;
+            uint64_t delay = (repeat & SCE_CTRL_CIRCLE) && !(repeat & ~SCE_CTRL_CIRCLE) ? 260000 : 300000;
+            repeat_at = now + delay;
+        } else if (repeat && now >= repeat_at) {
+            p |= repeat;
+            uint64_t interval = 80000;
+            if ((repeat & SCE_CTRL_CIRCLE) && !(repeat & ~SCE_CTRL_CIRCLE)) {
+                uint64_t held_us = now - (delete_active ? delete_start : now);
+                interval = held_us > 900000 ? 30000 : 42000;
+            }
+            repeat_at = now + interval;
+        }
         previous = held;
+
+        /* Front-touch tap handling. */
+        int tx, ty, tw, th;
+        bool touched = touch_position(&tx, &ty, &tw, &th);
+        bool tap = touched && !touch_prev;
+        uint32_t tp = 0;
+        if (tap) {
+            if (ty >= KB_ACTION_Y && ty < KB_ACTION_Y + KB_ACTION_H &&
+                tx >= KB_ACTION_X && tx < KB_ACTION_X + KB_ACT_COUNT * KB_ACTION_STEP) {
+                unsigned ai = (unsigned)(tx - KB_ACTION_X) / KB_ACTION_STEP;
+                int lx = (tx - KB_ACTION_X) % KB_ACTION_STEP;
+                if (ai < KB_ACT_COUNT && lx < KB_ACTION_W &&
+                    (ai != KB_ACT_NEWLINE || multiline)) {
+                    key = 40 + ai;
+                    tp |= SCE_CTRL_CROSS;
+                }
+            } else if (ty >= KB_CTRL_Y && ty < KB_CTRL_Y + KB_CTRL_H && tx >= 24 && tx < 536) {
+                unsigned ci = (unsigned)(tx - 24) / 128;
+                if (ci < KB_CTRL_COUNT) {
+                    if (ci == KB_CTRL_SYMBOLS) tp |= SCE_CTRL_SELECT;
+                    else if (ci == KB_CTRL_SHIFT) tp |= SCE_CTRL_SQUARE;
+                    else if (ci == KB_CTRL_CAPS) tp |= SCE_CTRL_TRIANGLE;
+                    else if (ci == KB_CTRL_BACKSPACE) {
+                        tp |= SCE_CTRL_CIRCLE;
+                        touch_backspace_held = true;
+                        touch_backspace_start = now;
+                        touch_backspace_repeat = now + 260000;
+                    }
+                }
+            } else if (ty >= KB_CHAR_Y && ty < KB_CHAR_Y + 4 * KB_STEP_Y &&
+                       tx >= KB_CHAR_X && tx < KB_CHAR_X + 10 * KB_STEP_X) {
+                unsigned col = (unsigned)(tx - KB_CHAR_X) / KB_STEP_X;
+                unsigned row = (unsigned)(ty - KB_CHAR_Y) / KB_STEP_Y;
+                unsigned idx = row * 10 + col;
+                int lx = (tx - KB_CHAR_X) % KB_STEP_X;
+                int ly = (ty - KB_CHAR_Y) % KB_STEP_Y;
+                if (col < 10 && row < rows && idx < count &&
+                    lx < KB_CHAR_W && ly < KB_CHAR_H) {
+                    key = idx;
+                    tp |= SCE_CTRL_CROSS;
+                }
+            }
+        } else if (touched && touch_backspace_held) {
+            if (now >= touch_backspace_repeat) {
+                tp |= SCE_CTRL_CIRCLE;
+                touch_backspace_repeat = now + (now - touch_backspace_start > 900000 ? 30000 : 42000);
+            }
+        }
+        if (!touched) touch_backspace_held = false;
+        touch_prev = touched;
+        p |= tp;
+        bool circle_down = (held & SCE_CTRL_CIRCLE) || touch_backspace_held;
+        if (circle_down) {
+            if (!delete_active) { delete_active = true; delete_start = now; }
+        } else delete_active = false;
+
         if ((p & SCE_CTRL_CROSS) && key == 43) { log_write("Keyboard cancelled: %s", title); return false; }
         if ((p & SCE_CTRL_START) || ((p & SCE_CTRL_CROSS) && key == 42)) {
             memcpy(target, s, len + 1); log_write("Keyboard kept: %s bytes=%u", title, (unsigned)len); return true;
@@ -99,22 +233,69 @@ bool keyboard(const char *title, char *target, size_t capacity, bool multiline)
         else if (p & SCE_CTRL_LTRIGGER) caret = before(s, caret);
         else if (p & SCE_CTRL_RTRIGGER) caret = after(s, caret);
         else if (p & SCE_CTRL_CIRCLE) {
-            size_t at = before(s, caret);
-            memmove(s + at, s + caret, len - caret + 1); len -= caret - at; caret = at;
-        } else if ((p & SCE_CTRL_CROSS) && len + 1 < capacity) {
+            unsigned steps = 1;
+            uint64_t held_us = now - delete_start;
+            if (held_us > 220000) {
+                steps = 1 + (unsigned)(held_us / 140000);
+                if (steps > 24) steps = 24;
+            }
+            while (steps-- && len) {
+                size_t at = before(s, caret);
+                memmove(s + at, s + caret, len - caret + 1);
+                len -= caret - at; caret = at;
+            }
+        } else if ((p & SCE_CTRL_CROSS) && key == 44) {
+            s[0] = 0; len = 0; caret = 0;
+        } else if ((p & SCE_CTRL_CROSS) && (key == 40 || key == 41 || key < count) && len + 1 < capacity) {
             char ch = key == 40 ? ' ' : key == 41 ? '\n' : keys[key];
-            if (caps != shift && ch >= 'a' && ch <= 'z') ch -= 32;
-            memmove(s + caret + 1, s + caret, len - caret + 1);
-            s[caret++] = ch; ++len; shift = false;
-        } else if (p & SCE_CTRL_CROSS) log_warn("Keyboard byte limit: %s capacity=%u", title, (unsigned)capacity);
-        else if (p & SCE_CTRL_LEFT) { if (key && key != 40) --key; if (key == 41 && !multiline) --key; }
-        else if (p & SCE_CTRL_RIGHT) { if (key + 1 < count || (key >= 40 && key < 43)) ++key; if (key == 41 && !multiline) ++key; }
-        else if (p & SCE_CTRL_UP) {
-            if (key >= 40) { key = 31 + (key - 40) * 2; if (key >= count) key = count - 1; }
-            else key = key >= 10 ? key - 10 : 40;
+            if (key == 41 && !multiline) ch = 0;
+            if (ch) {
+                if (caps != shift && ch >= 'a' && ch <= 'z') ch -= 32;
+                memmove(s + caret + 1, s + caret, len - caret + 1);
+                s[caret++] = ch; ++len; shift = false;
+            }
+        } else if ((p & SCE_CTRL_CROSS) && (key < count || key == 40 || key == 41)) {
+            log_warn("Keyboard byte limit: %s capacity=%u", title, (unsigned)capacity);
+        } else if (p & SCE_CTRL_LEFT) {
+            if (key < count) { if (key) --key; }
+            else if (key >= 40) {
+                unsigned ai = key - 40;
+                if (ai) --ai;
+                key = 40 + ai;
+            }
+        } else if (p & SCE_CTRL_RIGHT) {
+            if (key < count) {
+                if (key + 1 < count) ++key;
+                else key = 40;
+            } else if (key >= 40) {
+                unsigned ai = key - 40;
+                if (ai + 1 < KB_ACT_COUNT) ++ai;
+                key = 40 + ai;
+                if (!multiline && key == 41) key = 42;
+            }
+        } else if (p & SCE_CTRL_UP) {
+            if (key >= 40) {
+                unsigned ai = key - 40;
+                unsigned last_row = count ? count - 1 : 0;
+                if (count >= 10) {
+                    unsigned idx = (rows - 1) * 10 + (ai * 2);
+                    if (idx >= count) idx = last_row;
+                    key = idx;
+                } else key = 0;
+            } else if (key >= 10) key -= 10;
+            else {
+                key = 40;
+                if (!multiline) key = 42;
+            }
         } else if (p & SCE_CTRL_DOWN) {
-            if (key + 10 < count) key += 10;
-            else if (key < 40) key = 40 + (key % 10 >= 8 ? 3 : key % 10 >= 6 ? 2 : multiline && key % 10 >= 3);
+            if (key < count) {
+                if (key + 10 < count) key += 10;
+                else {
+                    unsigned ai = (key % 10) / 2;
+                    if (!multiline && ai == KB_ACT_NEWLINE) ai = KB_ACT_CLEAR;
+                    key = 40 + ai;
+                }
+            }
         }
     }
 }

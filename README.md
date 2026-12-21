@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.17` is a standalone PS Vita homebrew editor for the North American
+Build `00.18` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.17.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.18.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -63,8 +63,18 @@ The browser follows the in-game Mission Order hierarchy:
 
 Clone rows are type 2/category 7 (`Custom Missions`) so the same clones appear
 under **Extras > Custom Missions** in-game and under **Custom** in the editor.
+Holding Up/Down now scrolls lists and briefing text with controller key repeat
+(initial delay about 280 ms, then repeated movement) instead of requiring
+rapid tapping.
 
 ### Mission editor
+
+- **Text keyboard**: the on-screen grid keyboard now accepts front-touch taps
+  on every character/action/control button (in addition to controller input).
+  It adds a one-touch **Clear** action, faster accelerated Circle/Delete hold
+  repeat, and explicit `Symbols`, `Shift`, `Caps`, and `Delete` touch buttons.
+  Holding Circle or touch Delete erases progressively faster for long
+  briefings.
 
 - Edits title, briefing, field name, objective and context in **three stored
   language bars** (`Lang 1:`, `Lang 2:`, `Lang 3:`) matching the three
@@ -88,8 +98,14 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   the imported model archive's `Zako.fpth`/`Boss.fpth`/`Common.fpth`/
   `WaniAngry.fpth` routes and `PointNameList_tbl` patrol/feeding `.stbl`
   payloads are rewritten to the destination field's assets (cached from the
-  modules belonging to that field). The target module keeps its own field
-  assets.
+  modules belonging to that field). Every existing `.fpth` entry in the model
+  is matched by destination name (or replaced with the field's available
+  route, e.g. `Common.fpth`), including duplicate same-name/same-data routes;
+  the TOC labels and selected `.stbl` labels/payloads are updated to the
+  destination field's entries (preserving `nil.stbl` for non-feeding models).
+  The target module keeps its own field assets; changing a draft's field ID
+  refreshes all active roster model paths on build, and older projects are
+  rechecked on load for a changed field even if the enemy-dirty flag was lost.
 - **Full enemy table editing**: **Cross** on an original class opens the
   class-scoped table browser (`en_base`, `en_atk`, `en_def`, `en_trig_group`,
   `en_mat` and every other present class TR2 table); columns, arrays and
@@ -144,8 +160,12 @@ under **Extras > Custom Missions** in-game and under **Custom** in the editor.
   chain owner and cannot re-link it. Linking writes KST row `+0x102` phase
   IDs, `+0x110` count (1..7, phase 1 is the root) and `+0x112` flag, and marks
   each linked phase row as a hidden phase (category `256 - root category`,
-  flag 1) wherever it is edited in the builder. The picker excludes missions
-  already used as a survival root/phase in stock data or saved drafts.
+  flag 1) wherever it is edited in the builder. **R** on the survival chain
+  screen opens the selected phase mission in the editor directly (even when
+  it is a hidden linked phase), saving its draft without clearing/unlinking
+  the chain; **R** on a linked-phase info screen returns to edit that phase.
+  The picker excludes missions already used as a survival root/phase in stock
+  data or saved drafts.
 - **BGM**: five `FieldBgm_tbl` track slots are shown per mission; Left/Right
   steps the track ID, **Cross** opens the 307-track `GameBgm_tbl` picker,
   **Triangle** previews via `sceAtrac`, and the chosen IDs are written back
@@ -318,7 +338,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.17.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.18.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
@@ -345,8 +365,9 @@ make patches
 - Expected enemy icons use the 97 `AvatarCard_Aragami.gxt` cards; frame 96
   is the stock UNKNOWN placeholder and should be replaced with a real Aragami
   card for custom missions.
-- Survival continuation chain editing is not exposed; clone rows clear donor
-  continuation fields rather than creating chains.
+- Clone rows clear donor continuation fields rather than inheriting them;
+  survival chains are created/linked from a root mission and linked phases can
+  be edited directly with **R** without clearing the chain.
 - Physical Vita gameplay of compiled rePatch output remains unverified; host
   validation of the 3-locale KST/TR2/custom-module repack, cross-module class
   replacement/addition/deletion, field route adaptation, spawn deletion/remap,

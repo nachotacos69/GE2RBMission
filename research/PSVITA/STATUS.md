@@ -593,3 +593,38 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   inside their locale tables, `DbList_tbl=(6..14)`, and field-54 assets intact.
 - Verified `tests/host_rb_test.c` + `tests/host_validate.py`,
   `tests/test_ge2rb_formats.py`, and `make` publishing 00.17.
+
+## 2026-12-21 editor build 00.18 — enemy path/stbl replacement, UI repeat/touch keyboard, survival phase edit
+
+- Enemy movement/path bug on field 54 clone: `adapt_model_to_field` only
+  replaced `Group2[path[0]+i]` and never renamed model group-2 entries, while
+  Vita models such as field-54 `MS_106N_boxfish.res` use `Path_tbl=(1,0)` with
+  `Boss.fpth` at slot 0 and `Zako.fpth` at slot 1 (same route data) and
+  `PointNameList_tbl=(2,3)` with `1t5.stbl`/`nil.stbl`.  The old code left
+  donor slot 0 (`Boss.fpth`) and stale `.stbl` labels from the donor field.
+  `cache_field_assets` now caches every `*.fpth` by name from field models and
+  stores `.stbl` labels/counts with each patrol pair; `adapt_model_to_field`
+  replaces every existing `.fpth` slot with a destination route (matching the
+  same name first, otherwise destination `Common.fpth`/profile fallback),
+  replaces patrol `.stbl` payloads/labels (retaining `nil_` for empty feeding
+  lists and checking feeding compatibility), and repacks the model Pres
+  directory with name overrides.  Thus field 54 gilrufus/boxfish both have
+  field-54 `Boss.fpth`/`Zako.fpth` data and `1t5.stbl`/`nil.stbl`; Common-only
+  fields produce duplicate `Common.fpth` entries as stock models do.  Field
+  changes now always mark stock drafts `enemy_dirty` on load when the stored
+  field differs from the catalog mission field.  Host validation checks all
+  active model route/stbl files against field 54 and field 4 references.
+- UI scrolling: `poll_pressed()` now auto-repeats held Up/Down after 280 ms
+  (75 ms interval) for lists/briefings instead of requiring rapid taps.
+- Keyboard: added front-touch support (`SceTouch_stub`) for character grid,
+  action buttons, and `Symbols`/`Shift`/`Caps`/`Delete` control buttons; added
+  a one-touch `Clear` action; accelerated Circle/Delete hold repeat
+  (progressive multi-character deletion) to fix slow backspace/clear lag.
+- Survival chain: **R** on the Survival Mission Chain screen opens the selected
+  phase mission in the editor while preserving the outer working draft/chain
+  edits, saving a draft for hidden linked phases without unchaining them.
+  **R** on the linked-phase screen now returns to editing that phase.
+- Verified: `tests/host_rb_test.c` + `tests/host_validate.py` (including model
+  inline-table layout and field route/stbl assertions), `tests/test_ge2rb_formats.py`,
+  user-project rebuild inspections for field 54 (Boss/Zako + 1t5/nil) and field
+  17 (duplicate Common + 1t4/nil), and `make` Vita build.

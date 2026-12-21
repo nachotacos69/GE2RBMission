@@ -11,6 +11,7 @@
 #include "enemy_db.h"
 
 #include <psp2/ctrl.h>
+#include <psp2/touch.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
@@ -26,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.17"
+#define BUILD_VERSION "00.18"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -56,6 +57,8 @@ static char status[300] = "Choose a mission to begin.";
 static bool controls_ready, done;
 static SceUID main_thread_id;
 static uint32_t input_prev;
+static uint32_t input_repeat_mask;
+static uint64_t input_repeat_at;
 static bool picture_loaded;
 static bool icons_loaded;
 
@@ -115,6 +118,15 @@ static uint32_t poll_pressed(void)
     if (pad.lx < 40) held |= SCE_CTRL_LEFT;
     if (pad.lx > 215) held |= SCE_CTRL_RIGHT;
     uint32_t pressed = held & ~input_prev;
+    uint32_t repeatable = held & (SCE_CTRL_UP | SCE_CTRL_DOWN);
+    uint64_t now = sceKernelGetProcessTimeWide();
+    if (repeatable != input_repeat_mask) {
+        input_repeat_mask = repeatable;
+        input_repeat_at = now + 280000;
+    } else if (repeatable && now >= input_repeat_at) {
+        pressed |= repeatable;
+        input_repeat_at = now + 75000;
+    }
     input_prev = held;
     return pressed;
 }
@@ -141,6 +153,7 @@ static void loading_overlay_cb(void *user, const char *phase, unsigned current, 
     ui_present();
 }
 static RbEdit *find_edit(uint16_t id);
+static void open_editor(uint16_t id, bool clone_new);
 static uint16_t catalog_max_mission_id(void);
 static const RcMission *catalog_free_twin(const RcCatalog *cat, const RcMission *m);
 static const char *rank_label(unsigned order, unsigned rank, char *buf, size_t cap)
@@ -802,6 +815,13 @@ static void load_project(void)
         if (!edits[i].reserved[0] && !edits[i].is_clone) {
             const RcMission *cm = rc_find(&catalog, edits[i].id);
             if (cm) edits[i].reserved[0] = cm->category;
+        }
+        /* A field-ID change always invalidates enemy route/stbl assets.  Older
+         * projects may have lost the enemy_dirty flag; re-check it on load so
+         * the build refreshes every active model for the destination field. */
+        if (!edits[i].is_clone) {
+            const RcMission *cm = rc_find(&catalog, edits[i].id);
+            if (cm && cm->field != edits[i].field) edits[i].enemy_dirty = 1;
         }
     }
     /* Clone IDs must live in the free-mission 20000..29999 range: the game's
@@ -3396,6 +3416,31 @@ static int survival_pick_free(uint16_t current_id, const uint16_t *temp_ids,
     free(cand);
     return picked ? 1 : 0;
 }
+static void edit_survival_phase(uint16_t id, char *note, size_t note_cap)
+{
+    if (id == working.id) {
+        snprintf(note, note_cap, "Phase 1 is the current mission; press Circle to return and edit it.");
+        return;
+    }
+    RbEdit *saved = malloc(sizeof(*saved));
+    if (!saved) { snprintf(note, note_cap, "Out of memory."); return; }
+    *saved = working;
+    bool saved_new = working_new, saved_dirty = working_dirty;
+    unsigned saved_editor_row = editor_row;
+    char saved_status[sizeof(status)];
+    memcpy(saved_status, status, sizeof(status));
+    open_editor(id, false);
+    working = *saved;
+    working_new = saved_new; working_dirty = saved_dirty;
+    editor_row = saved_editor_row;
+    memcpy(status, saved_status, sizeof(status));
+    free(saved);
+    if (find_edit(id))
+        snprintf(note, note_cap, "Phase mission %u edited; draft saved without clearing the chain.", id);
+    else
+        snprintf(note, note_cap, "Returned from phase mission %u (no changes saved).", id);
+}
+
 static void open_survival_screen(void)
 {
     uint8_t base_count = 0, base_flag = 0;
@@ -3424,11 +3469,15 @@ static void open_survival_screen(void)
                             k + 2 == phase_no ? ACCENT : TEXT, msg);
             }
             ui_text_box(24, 474, 912, 22, 15, GOLD,
-                        "A linked phase cannot be edited or linked into another chain. Circle back.");
+                        "R edit this linked phase mission without unchaining   Circle back");
             ui_text_box(24, 510, 912, 20, 14, MUTED,
-                        "Clear the chain from its Phase 1 root mission to release its phases.");
+                        "It remains reserved as this chain's phase; editing it does not release the chain.");
             ui_present();
             uint32_t p = poll_pressed();
+            if (p & SCE_CTRL_RTRIGGER) {
+                snprintf(status, sizeof(status), "Editing linked phase mission %u without clearing chain.", working.id);
+                return;
+            }
             if (p & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS)) break;
         }
         return;
@@ -3474,10 +3523,10 @@ static void open_survival_screen(void)
         }
         snprintf(line, sizeof(line), "Total phases: %u   (phase 1 + %u additional, max 8 total)", tmp_count + 1, tmp_count);
         ui_text_box(24, 398, 912, 22, 15, ACCENT, line);
-        ui_text_box(24, 434, 912, 22, 15, GOLD,
+        ui_text_box(24, 428, 912, 20, 15, GOLD,
                     "Up/Down phase   Select add   Cross replace   Triangle remove   Square finish/link");
-        ui_text_box(24, 460, 912, 22, 15, GOLD,
-                    "Start clear/unlink chain   Circle cancel/back");
+        ui_text_box(24, 450, 912, 20, 15, GOLD,
+                    "R edit selected phase mission   Start clear/unlink chain   Circle cancel/back");
         ui_text_box(24, 490, 912, 20, 14, MUTED,
                     "Linked phase missions become reserved hidden phases and cannot be linked elsewhere.");
         ui_text_box(24, 514, 912, 20, 14, TEXT, note[0] ? note : status);
@@ -3485,6 +3534,11 @@ static void open_survival_screen(void)
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = tmp_count; }
         if (p & SCE_CTRL_DOWN) { if (sel < tmp_count) ++sel; else sel = 0; }
+        if (p & SCE_CTRL_RTRIGGER) {
+            if (sel == 0) snprintf(note, sizeof(note), "Phase 1 is the current mission; Circle back to edit it.");
+            else edit_survival_phase(tmp[sel - 1], note, sizeof(note));
+            continue;
+        }
         if (p & SCE_CTRL_CIRCLE) break;
         if (p & SCE_CTRL_START) {
             if (!tmp_count && !existing) {
@@ -4167,6 +4221,7 @@ int main(void)
     int logging = log_open(DATA_DIR);
     log_write("GE2RB Mission Editor %s starting; logging=%d", BUILD_VERSION, logging);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     log_write("Initializing vitaGL 960x544");
     int fallback = vglInitExtended(2 * 1024 * 1024, 960, 544, 8 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
     log_write("vitaGL initialized; resolution fallback=%d", fallback);

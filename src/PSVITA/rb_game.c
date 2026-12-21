@@ -804,6 +804,11 @@ typedef struct {
     uint8_t tag, in_extra;
 } RepackGroup2Loc;
 
+typedef struct {
+    uint32_t group, slot;
+    char label[160];
+} RepackNameOverride;
+
 /* The engine loader copies only the selected locale's directory-table region
  * (header + one table described at 0x20/0x24) into memory.  Group-5 word
  * tables and group-6 strings are inline selector-C/D payloads that must live
@@ -814,7 +819,9 @@ typedef struct {
  * its allocated directory buffer.  Repack every modified module so inline
  * group-5/6 payloads sit inside each locale table region again and all local
  * group-2 offsets remain valid after the payload shift. */
-static bool module_repack_inline(Buf *mod, const RbRes *res, char *error, size_t error_cap)
+static bool module_repack_inline(Buf *mod, const RbRes *res,
+                                 const RepackNameOverride *name_ov, unsigned name_ov_n,
+                                 char *error, size_t error_cap)
 {
     if (!mod || !res || !mod->data || res->size > mod->size) {
         snprintf(error, error_cap, "Invalid module for inline repack"); return false;
@@ -865,8 +872,38 @@ static bool module_repack_inline(Buf *mod, const RbRes *res, char *error, size_t
                 uint32_t names_ptr = rd32g(otoc + 8);
                 uint32_t parts = rd32g(otoc + 12);
                 if (parts > 16) { ok = false; break; }
+                const RepackNameOverride *nov = NULL;
+                for (unsigned oi = 0; oi < name_ov_n; ++oi)
+                    if (name_ov[oi].group == (uint32_t)g && name_ov[oi].slot == slot) {
+                        nov = &name_ov[oi];
+                        break;
+                    }
+                uint32_t new_parts = parts;
                 uint32_t names_at = 0;
-                if (parts) {
+                if (nov) {
+                    char temp[160];
+                    snprintf(temp, sizeof(temp), "%s", nov->label);
+                    char *part_str[4] = {0};
+                    unsigned np = 0;
+                    char *p = temp;
+                    while (np < 4) {
+                        part_str[np++] = p;
+                        char *dot = strchr(p, '.');
+                        if (!dot) break;
+                        *dot = 0;
+                        p = dot + 1;
+                    }
+                    new_parts = np;
+                    names_at = (uint32_t)nb.size;
+                    uint8_t name_zeros[16]; memset(name_zeros, 0, sizeof(name_zeros));
+                    if (!buf_append(&nb, name_zeros, np * 4u)) { ok = false; break; }
+                    for (unsigned k = 0; k < np && ok; ++k) {
+                        size_t len = strlen(part_str[k]);
+                        uint32_t str_at = (uint32_t)nb.size;
+                        if (!buf_append(&nb, part_str[k], len + 1)) { ok = false; break; }
+                        wr32g(nb.data + names_at + k * 4u, str_at);
+                    }
+                } else if (parts) {
                     if (names_ptr + parts * 4u > old_data_start) { ok = false; break; }
                     names_at = (uint32_t)nb.size;
                     uint8_t name_zeros[64]; memset(name_zeros, 0, sizeof(name_zeros));
@@ -886,6 +923,7 @@ static bool module_repack_inline(Buf *mod, const RbRes *res, char *error, size_t
                 uint32_t toc_new = dir_new[g] + slot * 32u;
                 memcpy(nb.data + toc_new, otoc, 32);
                 wr32g(nb.data + toc_new + 8, names_at);
+                wr32g(nb.data + toc_new + 12, new_parts);
                 uint32_t tag = loc >> 28;
                 bool inline_payload = (tag == 11 || tag == 12 || tag == 13);
                 if (!inline_payload) continue;
@@ -968,7 +1006,7 @@ static bool module_finalize_inline(Buf *mod, char *error, size_t error_cap)
         snprintf(error, error_cap, "Cannot parse module for inline repack");
         return false;
     }
-    return module_repack_inline(mod, &fresh, error, error_cap);
+    return module_repack_inline(mod, &fresh, NULL, 0, error, error_cap);
 }
 
 typedef struct {
@@ -1899,6 +1937,8 @@ typedef struct {
     uint8_t ident;
     uint8_t *a, *b;
     size_t alen, blen;
+    uint32_t acount, bcount;
+    char aname[32], bname[32];
 } FieldPoint;
 
 typedef struct {
@@ -1972,6 +2012,15 @@ static FieldPoint *field_cache_any_point(FieldCache *c)
     return first;
 }
 
+static bool stbl_valid(const uint8_t *data, size_t size, uint32_t *count_out)
+{
+    if (!data || size < 16 || memcmp(data, "StRtAbLe", 8) || rd32g(data + 8) != 1) return false;
+    uint32_t count = rd32g(data + 12);
+    if ((uint64_t)16u + (uint64_t)count * 4u > size) return false;
+    if (count_out) *count_out = count;
+    return true;
+}
+
 static bool cache_field_assets(RbGame *g, uint32_t field, FieldCache **out,
                                char *error, size_t error_cap)
 {
@@ -2018,44 +2067,57 @@ static bool cache_field_assets(RbGame *g, uint32_t field, FieldCache **out,
             if (!md || msz < 64) { free(md); continue; }
             RbRes mr;
             if (!rb_res_parse(md, msz, &mr)) { free(md); continue; }
-            unsigned path_n = 0, point_n = 0;
-            uint32_t *path = load_group5_words(g, &mr, "Path_tbl", &path_n, error, error_cap);
-            uint32_t *points = load_group5_words(g, &mr, "PointNameList_tbl", &point_n, error, error_cap);
-            if (path && path_n >= 2 && points && point_n >= 2) {
-                unsigned path_count = 1 + path[1];
-                if (path_count > 2) path_count = 2;
-                for (unsigned pi = 0; pi < path_count; ++pi) {
-                    uint32_t rslot = path[0] + pi;
-                    RbEntry re;
-                    if (!rb_res_get_entry(&mr, 0, 2, rslot, &re)) continue;
-                    char rlabel[160];
-                    if (!rb_res_label(&mr, &re, rlabel, sizeof(rlabel))) continue;
-                    int ri = field_route_index(rlabel);
-                    if (ri < 0 || c->routes[ri].data) continue;
-                    size_t rsz = 0;
-                    uint8_t *rd = read_module_payload(g, &mr, &re, &rsz);
-                    if (!rd) continue;
-                    c->routes[ri].data = rd; c->routes[ri].size = rsz;
-                    snprintf(c->routes[ri].name, sizeof(c->routes[ri].name), "%.31s", rlabel);
-                }
+            uint32_t mg2 = res_group_count(&mr, 2);
+            /* Cache every available *.fpth route by its resource name, not by
+             * a single Path_tbl-selected slot.  Vita models store either one
+             * route plus stbl at slot 1, two routes at slots 0/1, or duplicate
+             * route names/data (e.g. Common.fpth, Common.fpth). */
+            for (uint32_t si = 0; si < mg2; ++si) {
+                RbEntry re;
+                if (!rb_res_get_entry(&mr, 0, 2, si, &re)) break;
+                char rlabel[160];
+                if (!rb_res_label(&mr, &re, rlabel, sizeof(rlabel))) continue;
+                if (!strstr(rlabel, ".fpth")) continue;
+                int ri = field_route_index(rlabel);
+                if (ri < 0 || c->routes[ri].data) continue;
+                size_t rsz = 0;
+                uint8_t *rd = read_module_payload(g, &mr, &re, &rsz);
+                if (!rd) continue;
+                if (rsz < 10 || memcmp(rd, "PaThMaTrIx", 10)) { free(rd); continue; }
+                c->routes[ri].data = rd; c->routes[ri].size = rsz;
+                snprintf(c->routes[ri].name, sizeof(c->routes[ri].name), "%.31s", rlabel);
+            }
+            char ignored[128] = "";
+            unsigned point_n = 0;
+            uint32_t *points = load_group5_words(g, &mr, "PointNameList_tbl", &point_n,
+                                                  ignored, sizeof(ignored));
+            if (points && point_n >= 2 && c->point_count < 32) {
                 unsigned ident = model_profile_ident(label);
-                if (!field_cache_point(c, ident) && c->point_count < 32) {
+                if (!field_cache_point(c, ident)) {
                     uint8_t *pa = NULL, *pb = NULL; size_t alen = 0, blen = 0;
+                    char aname[160] = "", bname[160] = "";
                     RbEntry ea, eb;
                     if (rb_res_get_entry(&mr, 0, 2, points[0], &ea) &&
                         rb_res_get_entry(&mr, 0, 2, points[1], &eb)) {
+                        rb_res_label(&mr, &ea, aname, sizeof(aname));
+                        rb_res_label(&mr, &eb, bname, sizeof(bname));
                         pa = read_module_payload(g, &mr, &ea, &alen);
                         pb = read_module_payload(g, &mr, &eb, &blen);
                     }
-                    if (pa && pb) {
+                    uint32_t ac = 0, bc = 0;
+                    if (pa && pb && stbl_valid(pa, alen, &ac) && stbl_valid(pb, blen, &bc)) {
                         FieldPoint *fp = &c->points[c->point_count++];
                         memset(fp, 0, sizeof(*fp));
                         fp->ident = (uint8_t)ident; fp->a = pa; fp->b = pb;
                         fp->alen = alen; fp->blen = blen;
+                        fp->acount = ac; fp->bcount = bc;
+                        snprintf(fp->aname, sizeof(fp->aname), "%.31s", aname);
+                        snprintf(fp->bname, sizeof(fp->bname), "%.31s", bname);
                     } else { free(pa); free(pb); }
                 }
             }
-            free(path); free(points); free(md);
+            free(points);
+            free(md);
         }
         rb_game_encounter_free(mod); free(mod);
     }
@@ -2087,6 +2149,40 @@ static bool model_inline_replace(Buf *mb, const RbRes *mr, uint32_t slot,
     return true;
 }
 
+static void add_model_name_override(RepackNameOverride *ov, unsigned *ov_n,
+                                    uint32_t slot, const char *label)
+{
+    if (!ov || !ov_n || *ov_n >= 16 || !label) return;
+    for (unsigned i = 0; i < *ov_n; ++i)
+        if (ov[i].group == 2 && ov[i].slot == slot) {
+            snprintf(ov[i].label, sizeof(ov[i].label), "%s", label); return;
+        }
+    ov[*ov_n].group = 2; ov[*ov_n].slot = slot;
+    snprintf(ov[*ov_n].label, sizeof(ov[*ov_n].label), "%s", label);
+    ++*ov_n;
+}
+
+static int choose_destination_route(FieldCache *cache, uint32_t target_field,
+                                    unsigned ident, const char *old_label)
+{
+    if (field_cache_route(cache, 0)) return 0; /* Common fields use Common for all paths */
+    int same = field_route_index(old_label);
+    if (same >= 0 && field_cache_route(cache, same)) return same;
+    int preferred;
+    if (ident == 4 || ident == 15)
+        preferred = field_cache_route(cache, 3) ? 3 : 1;
+    else if (ident >= 101 || ident == 9 || ident == 11 || ident == 18 || ident == 19)
+        preferred = 1;
+    else
+        preferred = 2;
+    if (preferred == 1 && target_field == 14 && !field_cache_route(cache, 1))
+        preferred = 2;
+    if (field_cache_route(cache, preferred)) return preferred;
+    for (int cand = 0; cand < 4; ++cand)
+        if (field_cache_route(cache, cand)) return cand;
+    return -1;
+}
+
 static bool adapt_model_to_field(RbGame *g, uint8_t **payload, size_t *psize,
                                  const char *model_label, uint32_t target_field,
                                  char *error, size_t error_cap)
@@ -2097,61 +2193,52 @@ static bool adapt_model_to_field(RbGame *g, uint8_t **payload, size_t *psize,
     if (!rb_res_parse(*payload, *psize, &mr)) {
         snprintf(error, error_cap, "Invalid donor model archive for %s", model_label); return false;
     }
-    unsigned path_n = 0, point_n = 0;
-    uint32_t *path = load_group5_words(g, &mr, "Path_tbl", &path_n, error, error_cap);
-    uint32_t *points = load_group5_words(g, &mr, "PointNameList_tbl", &point_n, error, error_cap);
-    if (!path || path_n < 2 || !points || point_n < 2) {
-        free(path); free(points);
+    char ignored[128] = "";
+    unsigned point_n = 0;
+    uint32_t *points = load_group5_words(g, &mr, "PointNameList_tbl", &point_n,
+                                          ignored, sizeof(ignored));
+    if (!points || point_n < 2) {
+        free(points);
         snprintf(error, error_cap, "Donor model %s lacks route tables", model_label); return false;
     }
-    unsigned ident = model_profile_ident(model_label);
-    unsigned paths = 1 + path[1];
-    if (paths > 2) paths = 2;
-    const char *route_names[2] = {"Zako.fpth", "Zako.fpth"};
-    bool has_common = field_cache_route(cache, 0) != NULL;
-    if (has_common) {
-        route_names[0] = route_names[1] = "Common.fpth";
-    } else {
-        const char *second;
-        if (ident == 4 || ident == 15)
-            second = field_cache_route(cache, 3) ? "WaniAngry.fpth" : "Zako.fpth";
-        else if (ident >= 101 || ident == 9 || ident == 11 || ident == 18 || ident == 19)
-            second = "Zako.fpth";
-        else
-            second = "Boss.fpth";
-        route_names[0] = target_field == 14 ? second : "Zako.fpth";
-        route_names[1] = second;
+    uint32_t g2 = res_group_count(&mr, 2);
+    Buf mb = {0};
+    if (!buf_append(&mb, *payload, *psize)) {
+        free(points); snprintf(error, error_cap, "Out of memory"); return false;
     }
-    unsigned route_idx[2];
-    for (int i = 0; i < (int)paths; ++i) {
-        unsigned want = (unsigned)(!strcmp(route_names[i], "Common.fpth") ? 0 :
-                                   !strcmp(route_names[i], "Zako.fpth") ? 1 :
-                                   !strcmp(route_names[i], "Boss.fpth") ? 2 : 3);
-        /* The game accepts any valid field route resource for an imported
-         * enemy, even when the donor profile named a different *.fpth (e.g.
-         * donor Boss.fpth into a field that only ships Zako.fpth/Common.fpth).
-         * Prefer the profile-named route, then fall back to any route the
-         * destination field actually provides. */
-        if (!field_cache_route(cache, (int)want)) {
-            for (unsigned cand = 0; cand < 4; ++cand)
-                if (field_cache_route(cache, (int)cand)) { want = cand; break; }
-        }
-        route_idx[i] = want;
-        if (!field_cache_route(cache, (int)route_idx[i])) {
-            free(path); free(points);
+    bool ok = true;
+    unsigned ident = model_profile_ident(model_label);
+    RepackNameOverride ov[16];
+    unsigned ov_n = 0;
+    /* Replace every existing *.fpth slot with a route supplied by the
+     * destination field.  Match by name first (Zako overwritten with Zako,
+     * Boss with Boss), fall back to Common/profile selection, and rename the
+     * TOC entry so stale donor names such as Boss.fpth do not survive in a
+     * field that only provides Common.fpth. */
+    for (uint32_t slot = 0; slot < g2 && ok; ++slot) {
+        RbEntry e;
+        if (!rb_res_get_entry(&mr, 0, 2, slot, &e)) break;
+        char label[160];
+        if (!rb_res_label(&mr, &e, label, sizeof(label))) continue;
+        if (!strstr(label, ".fpth")) continue;
+        int ri = choose_destination_route(cache, target_field, ident, label);
+        FieldRoute *fr = field_cache_route(cache, ri);
+        if (!fr) {
             snprintf(error, error_cap, "Destination field %u has no usable enemy route resource",
                      target_field);
-            return false;
+            ok = false; break;
         }
+        if (!model_inline_replace(&mb, &mr, slot, fr->data, fr->size, error, error_cap)) {
+            ok = false; break;
+        }
+        if (strcmp(label, fr->name)) add_model_name_override(ov, &ov_n, slot, fr->name);
     }
-    static const unsigned rel_map[23] = {0};
     unsigned rel = 0;
     if (ident == 20) rel = 1;
     else if (ident == 12) rel = 21;
     else if (ident == 22) rel = 13;
     else if (ident == 13) rel = 22;
     else if (ident == 15) rel = 4;
-    static const unsigned fb_map[72] = {0};
     unsigned fallback = 0;
     switch (target_field) {
     case 1: fallback = 15; break; case 3: fallback = 12; break; case 4: fallback = 101; break;
@@ -2167,26 +2254,73 @@ static bool adapt_model_to_field(RbGame *g, uint8_t **payload, size_t *psize,
         if (candidates[i]) fp = field_cache_point(cache, candidates[i]);
     if (!fp) fp = field_cache_any_point(cache);
     if (!fp) {
-        free(path); free(points);
+        free(points); free(mb.data);
         snprintf(error, error_cap, "Destination field %u has no usable patrol/feeding list",
                  target_field);
         return false;
     }
-    Buf mb = {0};
-    if (!buf_append(&mb, *payload, *psize)) { free(path); free(points); snprintf(error, error_cap, "Out of memory"); return false; }
-    bool ok = true;
-    for (unsigned i = 0; i < paths && ok; ++i) {
-        FieldRoute *fr = field_cache_route(cache, (int)route_idx[i]);
-        uint32_t rslot = path[0] + i;
-        ok = model_inline_replace(&mb, &mr, rslot, fr->data, fr->size, error, error_cap);
+    if (ok && (points[0] >= g2 || points[1] >= g2)) {
+        snprintf(error, error_cap, "Model %s has invalid PointNameList_tbl", model_label);
+        ok = false;
     }
-    if (ok) ok = model_inline_replace(&mb, &mr, points[0], fp->a, fp->alen, error, error_cap);
-    if (ok) ok = model_inline_replace(&mb, &mr, points[1], fp->b, fp->blen, error, error_cap);
-    free(path); free(points);
+    char old_labels[2][160] = {{0}};
+    if (ok) {
+        for (int i = 0; i < 2; ++i) {
+            RbEntry e;
+            if (!rb_res_get_entry(&mr, 0, 2, points[i], &e) ||
+                !rb_res_label(&mr, &e, old_labels[i], sizeof(old_labels[i]))) {
+                snprintf(error, error_cap, "Model %s patrol-list entry missing", model_label);
+                ok = false; break;
+            }
+        }
+    }
+    bool old_nil0 = old_labels[0][0] && !strncmp(old_labels[0], "nil_", 4);
+    bool old_nil1 = old_labels[1][0] && !strncmp(old_labels[1], "nil_", 4);
+    if (ok && ((old_nil0 && fp->acount != 0) || (old_nil1 && fp->bcount != 0))) {
+        FieldPoint *compatible = NULL;
+        for (unsigned ci = 0; ci < cache->point_count; ++ci) {
+            FieldPoint *cp = &cache->points[ci];
+            if ((!old_nil0 || cp->acount == 0) && (!old_nil1 || cp->bcount == 0)) {
+                compatible = cp; break;
+            }
+        }
+        if (!compatible) {
+            snprintf(error, error_cap,
+                     "Feeding capability mismatch for model %s in field %u",
+                     model_label, target_field);
+            ok = false;
+        } else fp = compatible;
+    }
+    if (ok) {
+        for (int i = 0; i < 2 && ok; ++i) {
+            uint32_t slot = points[i];
+            const uint8_t *sd = i == 0 ? fp->a : fp->b;
+            size_t ss = i == 0 ? fp->alen : fp->blen;
+            const char *sname = i == 0 ? fp->aname : fp->bname;
+            uint32_t scount = i == 0 ? fp->acount : fp->bcount;
+            bool old_nil = !strncmp(old_labels[i], "nil_", 4);
+            if (!model_inline_replace(&mb, &mr, slot, sd, ss, error, error_cap)) {
+                ok = false; break;
+            }
+            if (!(old_nil && scount == 0) && strcmp(old_labels[i], sname))
+                add_model_name_override(ov, &ov_n, slot, sname);
+        }
+    }
+    free(points);
+    if (ok) {
+        RbRes mcur;
+        if (!rb_res_parse(mb.data, mb.size, &mcur)) {
+            snprintf(error, error_cap, "Cannot parse adapted model %s", model_label);
+            ok = false;
+        } else if (!module_repack_inline(&mb, &mcur, ov, ov_n, error, error_cap)) {
+            snprintf(error, error_cap, "Cannot repack adapted model %s", model_label);
+            ok = false;
+        }
+    }
     if (!ok) { free(mb.data); return false; }
     free(*payload);
     *payload = mb.data; *psize = mb.size;
-    (void)rel_map; (void)fb_map;
+    log_write("Adapted model %s: routes/stbl -> field %u", model_label, (unsigned)target_field);
     return true;
 }
 
@@ -2481,7 +2615,7 @@ static bool update_class_resources(RbGame *g, RbEncounter *enc, Buf *mod, const 
             uint32_t target_field = target_field_hint ? target_field_hint : (tf_n ? tf[0] : 0);
             uint32_t donor_field = df_n ? df[0] : 0;
             free(tf); free(df);
-            if (target_field && donor_field && target_field != donor_field) {
+            if (target_field && donor_field != target_field) {
                 char ml[160] = "";
                 rb_res_label(&ds->enc.res, &me, ml, sizeof(ml));
                 if (!adapt_model_to_field(g, &md, &msz, ml, target_field, error, error_cap)) {
