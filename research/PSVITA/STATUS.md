@@ -712,3 +712,20 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   main thread never renders a partially-written phase string; build worker
   stack increased to 1 MiB.
 - Verified host build/validation, format tests, and `make` publishing 00.21.
+
+## 2026-12-21 editor build 00.22 — quick quest deletion/text fixes
+
+- Quest row deletion is now available with **Triangle in both the spawn list
+  and the rule editor**, using one shared helper that removes added synthetic
+  rows or flags stock rows deleted, updates dirty state, reloads the preview
+  and leaves a clear renumber/save status message. Confirm dialog now shows
+  Left/Right + Cross controls. Selection is clamped when returning from the
+  rule editor after deletion.
+- Added a full-size scrollable **quest flow guide** (R from spawn list) with
+  larger 17 px text covering every column/state and the Q1->Q2/Q3 recipe;
+  spawn-list shortcut panel, rule-editor guide panel and prerequisite state
+  guide use larger fonts (14-15 px) and split footers to avoid tiny/crowded
+  text. Left row list also uses 15 px text.
+- Enabled `-ffunction-sections -fdata-sections` and `--gc-sections` for Vita
+  linking so expanded guide strings fit back inside the segment layout.
+- Verified host build/validation, format tests, and `make` publishing 00.22.

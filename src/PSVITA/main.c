@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.21"
+#define BUILD_VERSION "00.22"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -963,6 +963,7 @@ static bool confirm_yesno(const char *message)
         ui_text_box(300, 372, 120, 30, 22, TEXT, "NO");
         ui_fill(530, 360, 180, 48, choice == 1 ? SELECTED : PANEL);
         ui_text_box(580, 372, 120, 30, 22, TEXT, "YES");
+        ui_text_box(120, 434, 720, 24, 16, GOLD, "Left/Right select   Cross confirm   Circle cancel");
         ui_present();
         uint32_t p = poll_pressed();
         if (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) choice ^= 1;
@@ -2683,13 +2684,13 @@ static bool quest_edit_prereqs(const RbTr2 *t, uint32_t row_id,
             ui_text_box(54, y + 7, 850, 24, 17, TEXT, line);
         }
         ui_fill(40, 372, 880, 104, PANEL);
-        ui_text_box(52, 376, 856, 18, 13, GOLD, "STATE GUIDE");
-        ui_text_box(52, 394, 856, 80, 12, TEXT,
+        ui_text_box(52, 376, 856, 18, 14, GOLD, "STATE GUIDE");
+        ui_text_box(52, 394, 856, 80, 15, TEXT,
                     "0 Waiting: not started. 1 Active: running. 2 Entered: enemies spawned. 3 Climax: climax gate reached. 4 Complete: row finished (with End mode 4, its spawned enemies were defeated).\n"
                     "For 'Q1 dies then Q2 spawns': set Q2 Start mode = 4 Prerequisites, add prerequisite Q1 with state 4 Complete, then set Q2 Entry delay.");
-        ui_text_box(40, 480, 880, 18, 13, GOLD,
+        ui_text_box(40, 480, 880, 18, 14, GOLD,
                     "Up/Down select   Cross add/edit   Triangle remove   Circle back");
-        ui_text_box(40, 502, 880, 18, 12, MUTED, status);
+        ui_text_box(40, 502, 880, 18, 14, MUTED, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_CIRCLE) return changed;
@@ -2823,6 +2824,8 @@ static bool quest_add_spawn(RbEncounter *enc, const RbClassOption *opts, unsigne
     return true;
 }
 
+static bool quest_delete_row(RbEncounter *enc, uint32_t source_id, uint32_t view_id);
+
 static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
                            const RbClassOption *opts, unsigned opt_count)
 {
@@ -2870,25 +2873,34 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
             ui_text_box(202, y + 2, 372, 17, 14, disabled ? DIM : ACCENT, value);
         }
         /* Large guide panel occupies the vacant right side of the screen. */
-        ui_fill(592, 56, 344, 406, PANEL);
-        ui_text_box(602, 62, 324, 20, 17, GOLD, quest_col_label(cur));
-        ui_text_box(602, 82, 324, 14, 10, DIM, quest_col_key(cur));
-        ui_text_box(602, 100, 324, 16, 13, GOLD, "WHAT IT DOES");
-        ui_text_box(602, 118, 324, 98, 13, TEXT, quest_col_help(cur));
-        ui_text_box(602, 220, 324, 16, 13, GOLD, "ALLOWED VALUES / MEANING");
-        ui_text_box(602, 238, 324, 82, 13, ACCENT, quest_col_allowed(cur));
-        ui_text_box(602, 324, 324, 16, 13, GOLD, "DEPENDENCIES / EFFECT");
-        ui_text_box(602, 342, 324, 112, 13, MUTED, quest_col_deps(cur));
-        ui_text_box(24, 474, 912, 20, 14, GOLD,
-                    "Up/Down column   Cross edit (legal choices only)   Circle back");
-        ui_text_box(24, 497, 912, 18, 12, TEXT, status);
-        ui_text_box(24, 519, 912, 18, 12, MUTED,
-                    "Flow: Start mode -> enemy enters after delay -> Climax (state3) -> End mode -> Complete (state4). Right panel explains the selected column.");
+        ui_fill(592, 56, 344, 410, PANEL);
+        ui_text_box(602, 62, 324, 20, 18, GOLD, quest_col_label(cur));
+        ui_text_box(602, 82, 324, 14, 11, DIM, quest_col_key(cur));
+        ui_text_box(602, 98, 324, 16, 14, GOLD, "WHAT IT DOES");
+        ui_text_box(602, 116, 324, 112, 15, TEXT, quest_col_help(cur));
+        ui_text_box(602, 232, 324, 16, 14, GOLD, "ALLOWED VALUES / MEANING");
+        ui_text_box(602, 250, 324, 84, 15, ACCENT, quest_col_allowed(cur));
+        ui_text_box(602, 338, 324, 16, 14, GOLD, "DEPENDENCIES / EFFECT");
+        ui_text_box(602, 356, 324, 104, 15, MUTED, quest_col_deps(cur));
+        ui_text_box(24, 474, 912, 20, 15, GOLD,
+                    "Up/Down column   Cross edit   Triangle delete row   Circle back");
+        ui_text_box(24, 498, 912, 20, 14, TEXT, status);
+        ui_text_box(24, 520, 912, 18, 13, MUTED,
+                    "Flow: Start -> spawn after delay -> Climax (state3) -> End -> Complete (state4). Right panel explains the selected column.");
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) cur = (cur + 19) % 20;
         if (p & SCE_CTRL_DOWN) cur = (cur + 1) % 20;
         if (p & SCE_CTRL_CIRCLE) return;
+        if (p & SCE_CTRL_TRIANGLE) {
+            if (quest_delete_row(enc, source_id, view_id)) {
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
+                    snprintf(status, sizeof(status), "%s", err);
+                else snprintf(status, sizeof(status), "Deleted Q%u. Rows renumbered; save with Start.", view_id);
+                return;
+            }
+            continue;
+        }
         if (!(p & SCE_CTRL_CROSS)) continue;
         if (quest_col_disabled(t, (uint32_t)row, cur, enc->reserve_points)) {
             snprintf(status, sizeof(status), "%s is inactive here. %s", quest_col_label(cur), quest_col_deps(cur));
@@ -3190,6 +3202,81 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
     }
 }
 
+static void open_quest_guide(void)
+{
+    static const char guide[] =
+        "QUEST FLOW GUIDE\n\n"
+        "Every row follows: Start mode -> enemy entry (after Entry delay) -> Climax (state 3) -> End mode -> state 4 Complete.\n\n"
+        "START MODE (Start mode):\n"
+        "0 Default / 1 Immediate: row starts right away.\n"
+        "2 Timer: waits Start timer (col 0, 30 ticks = 1 second).\n"
+        "4 Prerequisites: waits for Prerequisite rows (col 2/3).\n"
+        "6 Timer + prerequisites: waits for both.\n\n"
+        "PREREQUISITES (Prereq rows / Prereq states):\n"
+        "Pick another quest row and the state it must reach.\n"
+        "0 Waiting, 1 Active, 2 Entered/spawned, 3 Climax, 4 Complete.\n"
+        "State 4 Complete means that row finished (for End mode 4, its spawned enemies were defeated).\n"
+        "State 3 Climax is NOT death; do not use state 3 when you want to wait for a kill.\n\n"
+        "CLIMAX MODE (Climax mode / Climax HP %):\n"
+        "0 Default / 1 Immediate: Climax right away.\n"
+        "2 Timer: Climax after Climax timer (col 4).\n"
+        "4 Remaining HP: Climax when enemy HP <= Climax HP % (0..100).\n"
+        "6 Timer + Remaining HP: both required.\n\n"
+        "END MODE (End mode):\n"
+        "1 Immediate: row completes at once.\n"
+        "2 Timer: completes after End timer (col 7).\n"
+        "4 Defeat spawned enemies: completes when this row's spawned enemy/enemies die -> state 4 Complete.\n"
+        "8 Family quota: completes after defeating Quota count enemies of Quota family.\n\n"
+        "SPAWN SETTINGS:\n"
+        "Entry delay: 1=0s, 2=30s, 3=60s, 4=120s, 5=180s, 6=300s after row starts.\n"
+        "Enemy class: effective class C1..Cn from the mission Enemy list.\n"
+        "Spawn count: 1..class entry limit (max 16).\n"
+        "Entry volume: where the enemy appears in this field.\n"
+        "Mission goal: 1 means this row is required for mission clear; 0 is support only.\n\n"
+        "YOUR Q1 -> Q2 -> Q3 EXAMPLE (Q1 dies, then Q2/Q3 appear):\n"
+        "Q1: Mission goal = 1; End mode = 4 (Defeat spawned enemies). When Q1's enemy dies, Q1 ends in state 4 Complete.\n"
+        "Q2: Start mode = 4 Prerequisites; add prerequisite Q1 with state 4 Complete; End mode = 4; set Entry delay as desired.\n"
+        "Q3 (also after Q1 dies): Start mode = 4; prerequisite Q1 state 4 Complete; End mode = 4; give Q3 its own Entry delay.\n"
+        "Q3 (after Q2 dies): Start mode = 4; prerequisite Q2 state 4 Complete; End mode = 4; set Entry delay.\n"
+        "If Q3 waits for Q1 but has prerequisite Q2 state 2 Entered, it will not wait for Q1 death the way you expect.\n\n"
+        "Deleting a row: Triangle in the spawn list or rule editor. Remaining Q numbers compact downward; save the draft with Start in the mission editor before building.";
+    unsigned skip = 0;
+    for (;;) {
+        ui_begin();
+        ui_text_box(28, 12, 904, 30, 23, GOLD, "Quest flow guide — keys, states and chain recipe");
+        ui_fill(24, 50, 912, 408, PANEL);
+        ui_text_box_scroll(34, 60, 892, 388, 17, TEXT, guide, skip);
+        ui_text_box(24, 472, 912, 22, 16, GOLD, "Up/Down scroll   Circle back");
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) { if (skip) --skip; }
+        if (p & SCE_CTRL_DOWN) ++skip;
+        if (p & SCE_CTRL_CIRCLE) return;
+    }
+}
+
+static bool quest_delete_row(RbEncounter *enc, uint32_t source_id, uint32_t view_id)
+{
+    if (!enc || !enc->tab[RB_TAB_QUEST_FLOW].present) return false;
+    RbTr2 *t = &enc->tab[RB_TAB_QUEST_FLOW].tr2;
+    if (t->count <= 1) {
+        snprintf(status, sizeof(status), "Cannot delete the last remaining spawn row.");
+        return false;
+    }
+    RbQuestRowDef qdef;
+    bool is_added = rb_quest_add_find(&working, source_id, &qdef);
+    char msg[220];
+    if (is_added)
+        snprintf(msg, sizeof(msg), "Remove added spawn row Q%u?\nRemaining rows will be renumbered.", view_id);
+    else
+        snprintf(msg, sizeof(msg), "Delete spawn row Q%u?\nLater rows and prerequisite references will be renumbered.", view_id);
+    if (!confirm_yesno(msg)) return false;
+    if (is_added) rb_quest_add_remove(&working, source_id);
+    else working.deleted_quests[source_id] = 1;
+    working.enemy_dirty = 1; working_dirty = true;
+    return true;
+}
+
 static void open_spawns_screen(void)
 {
     char err[180] = "";
@@ -3226,7 +3313,7 @@ static void open_spawns_screen(void)
         for (unsigned r = 0; r < 10 && start + r < t->count; ++r) {
             uint32_t row = start + r;
             int y = 84 + (int)r * 36;
-            ui_fill(24, y, 574, 32, row == sel ? SELECTED : PANEL);
+            ui_fill(24, y, 558, 32, row == sel ? SELECTED : PANEL);
             char vol[64] = "", line[220];
             int c_start = rb_tr2_column(t, "quest_flow_start_condition");
             int c_end = rb_tr2_column(t, "quest_flow_end_condition");
@@ -3247,32 +3334,34 @@ static void open_spawns_screen(void)
             const char *cname = "none";
             if (cls >= 1 && cls <= opt_count) cname = opts[cls - 1].display;
             else if (cls >= 1 && cls <= enc->class_count) cname = enc->class_display[cls - 1];
-            snprintf(line, sizeof(line), "Q%-2u %s C%-2u %-12.12s x%-2u %-14.14s S%u E%u D%u",
+            snprintf(line, sizeof(line), "Q%-2u %s C%-2u %-10.10s x%-2u %-10.10s S%u E%u D%u",
                      rd32_local(t, row), goal ? "GOAL" : "    ", cls, cname, num, vol, sc, ec, del);
-            ui_text_box(32, y + 7, 556, 22, 14, TEXT, line);
+            ui_text_box(32, y + 6, 542, 24, 15, TEXT, line);
         }
         /* Right-side guide panel uses the otherwise vacant half of the screen. */
-        ui_fill(612, 70, 324, 404, PANEL);
-        ui_text_box(622, 78, 304, 20, 16, GOLD, "QUEST FLOW GUIDE");
-        ui_text_box(622, 102, 304, 364, 12, TEXT,
-                    "Lifecycle: Start -> enemy enters -> Climax -> End -> state4 Complete.\n"
-                    "Start: 0/1 immediate, 2 timer, 4 prerequisites, 6 timer+prereq.\n"
-                    "Prereq state: 0 Wait, 1 Active, 2 Entered, 3 Climax, 4 Complete.\n"
-                    "End: 1 immediate, 2 timer, 4 defeat spawned, 8 family quota.\n"
-                    "End 4 completes a row when its spawned enemies die.\n"
-                    "Entry delay 1..6 = 0/30/60/120/180/300s after row start.\n"
+        ui_fill(596, 70, 340, 396, PANEL);
+        ui_text_box(606, 78, 320, 20, 17, GOLD, "QUEST FLOW SHORTCUTS");
+        ui_text_box(606, 104, 320, 352, 14, TEXT,
+                    "Lifecycle: Start -> spawn -> Climax -> End -> state4 Complete\n"
                     "\n"
-                    "Example Q1 dies -> Q2 / Q3:\n"
-                    "Q1: Goal 1, End mode 4.\n"
-                    "Q2: Start 4; prerequisite Q1 state 4; End 4.\n"
-                    "Q3: Start 4; prerequisite Q1 state 4; End 4; Delay 3 = 60s.\n"
-                    "If Q3 waits for Q2 to die, use Q2 state 4 instead.\n"
-                    "State 3 Climax is NOT death; state 4 Complete = finished.");
-        ui_text_box(24, 476, 912, 18, 13, GOLD,
-                    "Up/Down spawn   Cross edit   Select add spawn   Triangle delete");
-        ui_text_box(24, 494, 912, 18, 13, GOLD,
+                    "Q1 dies -> Q2/Q3\n"
+                    "Q1: Goal 1, End mode 4\n"
+                    "Q2: Start 4, prereq Q1 state4, End4\n"
+                    "Q3: Start 4, prereq Q1 state4, End4, Delay\n"
+                    "Use Q2 state4 if Q3 waits for Q2.\n"
+                    "State3 Climax is NOT death; state4 Complete is done.\n"
+                    "\n"
+                    "Start: 0/1 immediate, 2 timer, 4 prereq, 6 both\n"
+                    "States: 0 Wait,1 Active,2 Entered,3 Climax,4 Complete\n"
+                    "End: 1 immediate,2 timer,4 defeat,8 quota\n"
+                    "Delay 1..6 = 0/30/60/120/180/300s after start\n"
+                    "\n"
+                    "Press R for full guide with all columns.");
+        ui_text_box(24, 474, 912, 20, 14, GOLD,
+                    "Up/Down spawn   Cross edit   Select add   Triangle delete   R full guide");
+        ui_text_box(24, 496, 912, 18, 14, GOLD,
                     "Square restore stock deleted rows   Circle back");
-        ui_text_box(24, 514, 912, 20, 13, TEXT, status);
+        ui_text_box(24, 518, 912, 20, 14, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
@@ -3280,8 +3369,11 @@ static void open_spawns_screen(void)
         if ((p & SCE_CTRL_CROSS) && t->count) {
             uint32_t view_id = rd32_local(t, sel);
             uint32_t source_id = rb_game_quest_source_id(enc, view_id);
-            if (source_id) edit_quest_row(enc, source_id, opts, opt_count);
-            else snprintf(status, sizeof(status), "Cannot resolve quest row Q%u in this view.", view_id);
+            if (source_id) {
+                edit_quest_row(enc, source_id, opts, opt_count);
+                unsigned qn = enc->tab[RB_TAB_QUEST_FLOW].tr2.count;
+                if (sel >= qn) sel = qn ? qn - 1 : 0;
+            } else snprintf(status, sizeof(status), "Cannot resolve quest row Q%u in this view.", view_id);
         }
         if ((p & SCE_CTRL_SELECT) && t->count) {
             uint32_t new_source = 0;
@@ -3305,39 +3397,17 @@ static void open_spawns_screen(void)
         if ((p & SCE_CTRL_TRIANGLE) && t->count) {
             uint32_t view_id = rd32_local(t, sel);
             uint32_t source_id = rb_game_quest_source_id(enc, view_id);
-            RbQuestRowDef qdef;
-            if (source_id && rb_quest_add_find(&working, source_id, &qdef)) {
-                if (confirm_yesno("Remove this added spawn row?")) {
-                    rb_quest_add_remove(&working, source_id);
-                    working.deleted_quests[source_id] = 0;
-                    working.enemy_dirty = 1; working_dirty = true;
-                    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
-                        snprintf(status, sizeof(status), "%s", err);
-                    } else {
-                        snprintf(status, sizeof(status), "Added spawn row Q%u removed.", view_id);
-                        if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
-                    }
-                }
-            } else if (!source_id) {
-                snprintf(status, sizeof(status), "Cannot resolve spawn row Q%u.", view_id);
-            } else if (t->count <= 1) {
-                snprintf(status, sizeof(status), "Cannot delete the last remaining spawn row.");
-            } else {
-                char msg[220];
-                snprintf(msg, sizeof(msg),
-                         "Delete spawn row Q%u from quest_flow? Later prerequisites that reference it are cleared.", view_id);
-                if (confirm_yesno(msg)) {
-                    working.deleted_quests[source_id] = 1;
-                    working.enemy_dirty = 1; working_dirty = true;
-                    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
-                        snprintf(status, sizeof(status), "%s", err);
-                    } else {
-                        snprintf(status, sizeof(status), "Spawn row Q%u deleted.", view_id);
-                        if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
-                    }
+            if (!source_id) snprintf(status, sizeof(status), "Cannot resolve spawn row Q%u.", view_id);
+            else if (quest_delete_row(enc, source_id, view_id)) {
+                if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
+                    snprintf(status, sizeof(status), "%s", err);
+                else {
+                    snprintf(status, sizeof(status), "Deleted Q%u. Rows renumbered; save with Start.", view_id);
+                    if (sel && sel >= enc->tab[RB_TAB_QUEST_FLOW].tr2.count) --sel;
                 }
             }
         }
+        if (p & SCE_CTRL_RTRIGGER) open_quest_guide();
         if (p & SCE_CTRL_SQUARE) {
             if (!deleted_count) snprintf(status, sizeof(status), "No explicitly deleted spawn rows to restore.");
             else if (confirm_yesno("Restore all spawn rows deleted with Triangle?")) {

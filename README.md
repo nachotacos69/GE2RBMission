@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.21` is a standalone PS Vita homebrew editor for the North American
+Build `00.22` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.21.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.22.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -158,9 +158,13 @@ rapid tapping.
   reserve/release flags without a reserve pool, family quotas outside the
   roster, invalid prerequisites, missing classes/volumes, and missions that
   would lose every goal/spawn row. **Triangle** deletes the selected spawn row
-  (added rows are removed immediately; stock rows clear later prerequisite
-  references and remaining rows/prerequisites are renumbered/remapped);
-  **Square** restores explicitly deleted stock spawn rows. Deleted rows,
+  in both the spawn list and the rule editor (added rows are removed
+  immediately; stock rows clear later prerequisite references and remaining
+  rows/prerequisites are renumbered and the list updates immediately);
+  **Square** in the spawn list restores explicitly deleted stock spawn rows;
+  **R** opens the full-size scrollable quest guide. Larger 14-17 px guide text
+  is used in the rule editor, prerequisite editor, spawn-list shortcut panel
+  and full guide. Deleted rows,
   compacted row IDs, prerequisites and remapped class IDs are shown in the
   live preview exactly as they will be written, while edits are mapped back
   to the original/synthetic source row so class deletion/replacement no longer
@@ -362,7 +366,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.21.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.22.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations

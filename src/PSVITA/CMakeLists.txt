@@ -12,7 +12,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "GE2RB Mission Editor")
 set(VITA_TITLEID "G2RB00001")
-set(VITA_VERSION "00.21")
+set(VITA_VERSION "00.22")
 set(GE2RB_VITA_PACKAGE_DIR "/storage/emulated/0/GEB_TOOLS/GE2RBMission" CACHE PATH "Output directory")
 set(GE2RB_INPUT_ROOT "/storage/emulated/0/Vita3K/ux0/app/PCSE00789" CACHE PATH "Read-only PCSE00789 tree")
 get_filename_component(GE2RB_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -30,7 +30,8 @@ add_executable(ge2rb_mission_vita
   vendor/miniz/miniz.c vendor/miniz/miniz_tdef.c vendor/miniz/miniz_tinfl.c
 )
 target_include_directories(ge2rb_mission_vita PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/vendor/miniz")
-target_compile_options(ge2rb_mission_vita PRIVATE -Os -g -fno-strict-aliasing -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)
+target_compile_options(ge2rb_mission_vita PRIVATE -Os -g -ffunction-sections -fdata-sections -fno-strict-aliasing -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)
+target_link_options(ge2rb_mission_vita PRIVATE -Wl,--gc-sections)
 target_link_libraries(ge2rb_mission_vita
   vitaGL vitashark mathneon SceShaccCgExt taihen_stub SceShaccCg_stub
   SceAppMgr_stub SceCommonDialog_stub SceCtrl_stub SceTouch_stub SceDisplay_stub
