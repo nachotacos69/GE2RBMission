@@ -425,11 +425,30 @@ void ui_init(void)
     log_write("Renderer: batched triangles, %u glyph slots, GL error=0x%x", CACHE, glGetError());
 }
 
+static void cache_clear(void)
+{
+    glFinish();
+    glyph_count = 0;
+    memset(glyph_index, 0, sizeof(glyph_index));
+    memset(glyphs, 0, sizeof(glyphs));
+    memset(coverage_atlas, 0, sizeof(coverage_atlas));
+    coverage_atlas[ATLAS * ATLAS - 1] = 255;
+    latin_size = japanese_size = 0;
+    /* Force a complete atlas upload on the next present so stale glyph
+     * cells can never survive a cache recycle/build transition. */
+    dirty_first = 0;
+    dirty_end = ATLAS;
+}
+
+void ui_reset_cache(void)
+{
+    cache_clear();
+}
+
 void ui_begin(void)
 {
     if (glyph_count > CACHE - 512) {
-        glFinish(); glyph_count = 0;
-        memset(glyph_index, 0, sizeof(glyph_index));
+        cache_clear();
         log_write("Font cache recycled");
     }
     stats = (UiStats){0};

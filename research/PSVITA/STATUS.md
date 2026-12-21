@@ -683,3 +683,32 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   override, row compaction, prerequisite cleanup/remap, added-row final IDs and
   source/view mapping. Verified host build/validation, format tests, and
   `make` publishing 00.20.
+
+## 2026-12-21 editor build 00.21 — class IDs/list, quest picker label bug, guide panels, UI hardening
+
+- Enemy roster list now sorts by effective class ID `C1..Cn` and displays the
+  assigned destination class ID for original/replaced/added entries (donor
+  `C` numbers stay only as donor metadata). Deleted classes are hidden from
+  the active list and later IDs compact; **R** restores hidden deleted classes.
+  Replace/add/delete status and confirmation messages use the effective class
+  ID; adding reports the new assigned `C` ID; deletion spawn counts use the
+  effective preview class ID. The enemy list footer was split so text no
+  longer wraps over the status line, and Right/Left page keys are separate from
+  the R restore action.
+- Fixed quest-flow value picker mis-selection: Start and Climax pickers passed
+  4 labels for 5 values (`{0,1,2,4,6}`), so selecting a label applied the wrong
+  stored value. Labels now match all five values (`0 default`, `1 immediate`,
+  `2 timer`, `4 ...`, `6 ...`) and the picker footer shows the exact raw value
+  that Cross will apply. Class picker footer shows the effective class ID.
+- Quest flow UI: rule editor uses clear field labels, a large right-side
+  panel with full column key, description, allowed values/meanings,
+  dependencies and raw column name; spawn list uses a right-side lifecycle
+  and Q1/Q2/Q3 example guide; prerequisite editor includes a state guide and
+  a worked `Q1 dies -> Q2 spawns` recipe in vacant space instead of tiny hint
+  text. Footer lines are split to avoid wrapping into status text.
+- UI/build stability: font cache recycling and the post-build transition now
+  clear the coverage atlas, reset font size state and force a full glyph-atlas
+  upload; build progress phase/message updates are protected by a lock so the
+  main thread never renders a partially-written phase string; build worker
+  stack increased to 1 MiB.
+- Verified host build/validation, format tests, and `make` publishing 00.21.

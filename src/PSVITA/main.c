@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.20"
+#define BUILD_VERSION "00.21"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -1908,13 +1908,13 @@ typedef struct {
 static int enemy_entry_cmp(const void *a, const void *b)
 {
     const EnemyListEntry *x = a, *y = b;
+    /* Show the effective class assignment order C1..Cn: deletion compacts
+     * IDs downward and additions append at the end. */
+    if (x->dest_id != y->dest_id) return x->dest_id < y->dest_id ? -1 : 1;
+    if (x->old_class != y->old_class) return x->old_class < y->old_class ? -1 : 1;
     int c = strcasecmp(x->model, y->model);
     if (c) return c;
-    c = strcasecmp(x->display, y->display);
-    if (c) return c;
-    if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
-    if (x->old_class != y->old_class) return x->old_class < y->old_class ? -1 : 1;
-    return 0;
+    return strcasecmp(x->display, y->display);
 }
 
 static int find_en_row(const RbEnemies *en, unsigned class_id)
@@ -1968,25 +1968,26 @@ static unsigned build_enemy_entries(const RbEnemies *en, const RbEdit *edit,
             snprintf(e->model, sizeof(e->model), "%s", en->model[r]);
         }
     }
-    /* Keep deleted original classes visible/listable so they can be restored. */
-    for (unsigned r = 0; r < en->rows && count < cap; ++r) {
-        unsigned cid = en->ids[r];
-        const RbClassOp *op = class_op_find(edit, cid);
-        bool deleted = op && op->action == 2;
-        bool present = false;
-        for (unsigned i = 0; i < count; ++i)
-            if (entries[i].old_class == cid && entries[i].kind != 2) present = true;
-        if (!deleted || present) continue;
-        EnemyListEntry *e = &entries[count++];
-        memset(e, 0, sizeof(*e));
-        e->kind = 2; e->old_class = (uint8_t)cid; e->dest_id = 0; e->en_row = (int)r;
-        snprintf(e->internal, sizeof(e->internal), "%s", en->internal[r]);
-        snprintf(e->display, sizeof(e->display), "%s",
-                 r < edit->enemy_count ? edit->enemy[r][0] : en->display[r][0]);
-        snprintf(e->model, sizeof(e->model), "%s", en->model[r]);
-    }
     qsort(entries, count, sizeof(*entries), enemy_entry_cmp);
     return count;
+}
+
+static unsigned count_deleted_classes(const RbEdit *edit)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < edit->class_op_count && i < RB_MAX_CLASS_OPS; ++i)
+        if (edit->class_ops[i].action == 2) ++n;
+    return n;
+}
+
+static void restore_deleted_classes(RbEdit *edit)
+{
+    for (unsigned i = 0; i < edit->class_op_count && i < RB_MAX_CLASS_OPS; ) {
+        if (edit->class_ops[i].action != 2) { ++i; continue; }
+        for (unsigned j = i; j + 1 < edit->class_op_count; ++j)
+            edit->class_ops[j] = edit->class_ops[j + 1];
+        --edit->class_op_count;
+    }
 }
 
 static void open_enemy_screen(void)
@@ -2011,21 +2012,27 @@ static void open_enemy_screen(void)
             for (int l = 0; l < RB_LOCALES; ++l)
                 snprintf(working.enemy[r][l], 64, "%s", en->display[r][l]);
     }
-    bool have_enc = reload_encounter(enc, edit_module_mission(&working), NULL, err, sizeof(err));
+    bool have_enc = reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err));
     EnemyListEntry entries[40];
     unsigned entry_count = build_enemy_entries(en, &working, entries, 40, err, sizeof(err));
     bool need_rebuild = false;
     unsigned sel = 0, scroll = 0;
     for (;;) {
         if (need_rebuild) {
+            if (have_enc && !reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err)))
+                have_enc = false;
             entry_count = build_enemy_entries(en, &working, entries, 40, err, sizeof(err));
             need_rebuild = false;
             if (sel >= entry_count) sel = entry_count ? entry_count - 1 : 0;
         }
+        unsigned hidden_deleted = count_deleted_classes(&working);
         ui_begin();
-        ui_text_box(28, 10, 900, 30, 22, GOLD, "Mission enemies — MS_ order, replace, add or delete classes");
-        ui_text_box(28, 40, 900, 20, 14, MUTED,
-                    "Cross tables/fields   Square replace   Triangle delete   Select add   Start all tables   L/R page");
+        ui_text_box(28, 10, 900, 30, 22, GOLD, "Mission enemy classes — assigned IDs C1..Cn");
+        char subh[220];
+        snprintf(subh, sizeof(subh),
+                 "Effective class IDs are compact and assigned in order. Deleted classes are hidden (%u).",
+                 hidden_deleted);
+        ui_text_box(28, 40, 900, 20, 14, MUTED, subh);
         unsigned page = 8;
         if (sel < scroll) scroll = sel;
         if (sel >= scroll + page) scroll = sel - page + 1;
@@ -2034,15 +2041,19 @@ static void open_enemy_screen(void)
             EnemyListEntry *e = &entries[idx];
             int y = 66 + (int)r * 34;
             ui_fill(24, y, 912, 31, idx == sel ? SELECTED : PANEL);
-            char tag[96] = "";
-            if (e->kind == 2) snprintf(tag, sizeof(tag), "DELETED");
-            else if (e->kind == 1 && e->old_class) snprintf(tag, sizeof(tag), "REPLACED<-D%u C%u", e->donor_mission, e->donor_class);
-            else if (e->kind == 1) snprintf(tag, sizeof(tag), "ADDED<-D%u C%u", e->donor_mission, e->donor_class);
-            else snprintf(tag, sizeof(tag), "C%u", e->dest_id);
-            char line[320];
+            char tag[120] = "";
+            if (e->kind == 1 && e->old_class)
+                snprintf(tag, sizeof(tag), "C%u REPLACED (was C%u)  donor D%u:C%u",
+                         e->dest_id, e->old_class, e->donor_mission, e->donor_class);
+            else if (e->kind == 1)
+                snprintf(tag, sizeof(tag), "C%u ADDED  donor D%u:C%u",
+                         e->dest_id, e->donor_mission, e->donor_class);
+            else
+                snprintf(tag, sizeof(tag), "C%u ORIGINAL", e->dest_id);
+            char line[360];
             snprintf(line, sizeof(line), "%-22s %-18s %-22s %s",
                      e->model, e->internal, e->display, tag);
-            ui_text_box(34, y + 6, 894, 23, 15, e->kind == 2 ? MUTED : TEXT, line);
+            ui_text_box(34, y + 6, 894, 23, 15, TEXT, line);
         }
         if (entry_count) {
             EnemyListEntry *e = &entries[sel];
@@ -2052,12 +2063,15 @@ static void open_enemy_screen(void)
                      e->model, e->internal, e->display);
             ui_text_box(30, y, 900, 22, 16, ACCENT, line);
             if (e->kind == 1) {
-                snprintf(line, sizeof(line), "%s donor D%u C%u replaces/joins this field (model routes/stbl/fpth adapted).",
-                         e->old_class ? "Replacement" : "Added", e->donor_mission, e->donor_class);
+                if (e->old_class)
+                    snprintf(line, sizeof(line),
+                             "Class C%u replaces original C%u with %s (donor D%u C%u; routes/stbl adapted).",
+                             e->dest_id, e->old_class, e->display, e->donor_mission, e->donor_class);
+                else
+                    snprintf(line, sizeof(line),
+                             "Class C%u is a new addition: %s (donor D%u C%u; routes/stbl adapted).",
+                             e->dest_id, e->display, e->donor_mission, e->donor_class);
                 ui_text_box(30, y + 22, 900, 20, 14, GOLD, line);
-            } else if (e->kind == 2) {
-                ui_text_box(30, y + 22, 900, 20, 14, GOLD,
-                            "Deleted class: Triangle restores it. Its spawn rows are removed on build.");
             } else {
                 unsigned hp = 0; uint8_t lim = 0;
                 if (e->en_row >= 0) {
@@ -2071,17 +2085,22 @@ static void open_enemy_screen(void)
                 ui_text_box(30, y + 22, 900, 20, 14, MUTED, line);
             }
         }
-        ui_text_box(24, 486, 912, 24, 16, GOLD,
-                    "Up/Down   L/R page   Cross stat/table editor   Square replace   Triangle delete   Select add   Start tables");
-        ui_text_box(24, 512, 912, 22, 14, TEXT, status);
+        ui_text_box(24, 478, 912, 18, 13, GOLD,
+                    "Up/Down   Left/Right page   Cross stats/tables   Square replace   Triangle delete   Select add");
+        char f2[160];
+        snprintf(f2, sizeof(f2),
+                 "Start all class tables   R restore hidden deleted classes (%u)   Circle back",
+                 hidden_deleted);
+        ui_text_box(24, 496, 912, 18, 13, GOLD, f2);
+        ui_text_box(24, 516, 912, 20, 13, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
         if (p & SCE_CTRL_DOWN) { if (sel + 1 < entry_count) ++sel; }
-        if (p & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) {
+        if (p & SCE_CTRL_LEFT) {
             if (sel >= page) sel -= page; else sel = 0;
         }
-        if (p & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) {
+        if (p & SCE_CTRL_RIGHT) {
             sel += page;
             if (sel >= entry_count) sel = entry_count ? entry_count - 1 : 0;
         }
@@ -2095,9 +2114,18 @@ static void open_enemy_screen(void)
                 char lbl[96];
                 snprintf(lbl, sizeof(lbl), "%s (donor D%u C%u)", e->internal, e->donor_mission, e->donor_class);
                 open_enemy_class_editor(&sc, e->donor_class, lbl);
-            } else snprintf(status, sizeof(status), "Use Triangle to restore this deleted class first.");
+            } else snprintf(status, sizeof(status), "Select a class to edit its stats/tables.");
         }
         if (p & SCE_CTRL_START) open_enemy_module_tables();
+        if (p & SCE_CTRL_RTRIGGER) {
+            unsigned ndel = count_deleted_classes(&working);
+            if (!ndel) snprintf(status, sizeof(status), "No deleted enemy classes are hidden.");
+            else if (confirm_yesno("Restore all deleted enemy classes and their original spawn rows?")) {
+                restore_deleted_classes(&working);
+                working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
+                snprintf(status, sizeof(status), "Restored %u deleted class(es).", ndel);
+            }
+        }
         if ((p & SCE_CTRL_SQUARE) && entry_count) {
             EnemyListEntry *e = &entries[sel];
             if (e->kind == 1 && !e->old_class) {
@@ -2108,44 +2136,37 @@ static void open_enemy_screen(void)
                 if (pick == -2) {
                     class_op_clear(&working, e->old_class);
                     working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                    snprintf(status, sizeof(status), "Class %u restored to original.", e->old_class);
+                    snprintf(status, sizeof(status), "Class C%u restored to its original enemy.", e->dest_id);
                 } else if (pick >= 0) {
                     const RbEnemyRecord *rec = enemy_db_at((unsigned)pick);
                     if (rec && class_op_set(&working, 1, e->old_class, rec->donor, rec->class_id)) {
                         working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                        snprintf(status, sizeof(status), "Class %u replaced with %s (%s).",
-                                 e->old_class, rec->display, rec->model);
+                        snprintf(status, sizeof(status), "Class C%u replaced with %s (%s).",
+                                 e->dest_id, rec->display, rec->model);
                     } else snprintf(status, sizeof(status), "Could not store class replacement.");
                 }
             }
         }
         if ((p & SCE_CTRL_TRIANGLE) && entry_count) {
             EnemyListEntry *e = &entries[sel];
-            if (e->kind == 2) {
-                class_op_clear(&working, e->old_class);
-                working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                snprintf(status, sizeof(status), "Class %u restored.", e->old_class);
-            } else if (e->kind == 1 && !e->old_class) {
+            if (e->kind == 1 && !e->old_class) {
                 if (confirm_yesno("Remove this added enemy class?")) {
                     class_op_remove_add(&working, e->add_ordinal);
                     working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                    snprintf(status, sizeof(status), "Added class removed.");
+                    snprintf(status, sizeof(status), "Added class C%u removed; later IDs shift down.", e->dest_id);
                 }
             } else if (e->old_class) {
-                unsigned alive = 0;
-                for (unsigned i = 0; i < entry_count; ++i)
-                    if (entries[i].kind != 2) ++alive;
-                if (alive <= 1) snprintf(status, sizeof(status), "Cannot delete the last remaining enemy class.");
+                if (entry_count <= 1) snprintf(status, sizeof(status), "Cannot delete the last remaining enemy class.");
                 else {
-                    unsigned nspawn = have_enc ? spawn_rows_for_class(enc, e->old_class) : 0;
+                    unsigned nspawn = have_enc ? spawn_rows_for_class(enc, e->dest_id) : 0;
                     char msg[230];
                     snprintf(msg, sizeof(msg),
-                             "Delete class %u (%s)? %u spawn row(s) using it will be removed and remaining class IDs remapped.",
-                             e->old_class, e->internal, nspawn);
+                             "Delete class C%u (%s)? Its %u spawn row(s) will be removed and later IDs will shift down.",
+                             e->dest_id, e->internal, nspawn);
                     if (confirm_yesno(msg)) {
                         if (class_op_set(&working, 2, e->old_class, 0, 0)) {
                             working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                            snprintf(status, sizeof(status), "Class %u marked for deletion.", e->old_class);
+                            snprintf(status, sizeof(status), "Class C%u deleted; later classes/quest rows remap.", e->dest_id);
                         }
                     }
                 }
@@ -2156,8 +2177,10 @@ static void open_enemy_screen(void)
             if (pick >= 0) {
                 const RbEnemyRecord *rec = enemy_db_at((unsigned)pick);
                 if (rec && class_op_set(&working, 3, 0, rec->donor, rec->class_id)) {
+                    unsigned new_id = entry_count + 1;
                     working.enemy_dirty = 1; working_dirty = true; need_rebuild = true;
-                    snprintf(status, sizeof(status), "Added %s (%s) as a new class.", rec->display, rec->model);
+                    snprintf(status, sizeof(status), "Added %s (%s) as class C%u.",
+                             rec->display, rec->model, new_id);
                 } else snprintf(status, sizeof(status), "Class operation limit reached or add failed.");
             }
         }
@@ -2290,16 +2313,109 @@ static void describe_quest_cell(const RbTr2 *t, int col, uint32_t row, char *out
     if (count > 4 && at + 5 < cap) snprintf(out + at, cap - at, ",...");
 }
 
+static const char *const quest_col_keys[20] = {
+    "quest_flow_start_elapse_time", "quest_flow_start_condition",
+    "quest_flow_start_reaching_quest_ids", "quest_flow_start_reaching_quest_states",
+    "quest_flow_climax_elapse_time", "quest_flow_climax_condition",
+    "quest_flow_climax_enemy_vitality", "quest_flow_end_elapse_time",
+    "quest_flow_end_condition", "quest_flow_end_enemy_defeat_number",
+    "quest_flow_end_enemy_defeat_family_id", "quest_flow_enemy_entry_delay",
+    "quest_flow_enemy_entry_class_id", "quest_flow_enemy_entry_number",
+    "quest_flow_enemy_entry_volume", "quest_flow_is_mission_goal",
+    "quest_flow_enemy_entry_is_reserve", "quest_flow_is_no_entry_notice",
+    "quest_flow_release_reserve", "quest_flow_enemy_entry_state"
+};
+
+static const char *quest_col_key(int col)
+{
+    return col >= 0 && col < 20 ? quest_col_keys[col] : "quest_flow";
+}
+
 static const char *quest_col_label(int col)
 {
     static const char *labels[20] = {
-        "start_elapse_time", "start_condition", "start_reaching_ids", "start_reaching_states",
-        "climax_elapse_time", "climax_condition", "climax_enemy_vitality",
-        "end_elapse_time", "end_condition", "end_enemy_defeat_number",
-        "end_enemy_defeat_family", "enemy_entry_delay", "enemy_entry_class_id",
-        "enemy_entry_number", "enemy_entry_volume", "is_mission_goal",
-        "enemy_entry_is_reserve", "is_no_entry_notice", "release_reserve", "enemy_entry_state"};
+        "Start timer", "Start mode", "Prereq rows", "Prereq states",
+        "Climax timer", "Climax mode", "Climax HP %",
+        "End timer", "End mode", "Quota count",
+        "Quota family", "Entry delay", "Enemy class",
+        "Spawn count", "Entry volume", "Mission goal",
+        "Reserve entry", "No entry notice", "Release reserve", "Entry state"};
     return col >= 0 && col < 20 ? labels[col] : "column";
+}
+
+static const char *quest_col_help(int col)
+{
+    switch (col) {
+    case 0: return "Wait this long after row activation before spawning. Active only when Start mode is Timer or Timer + prerequisites. Stored in 30 ticks/second; display shows ticks and seconds (30 ticks = 1s).";
+    case 1: return "How this row starts. Immediate/default rows start right away. Timer waits for Start timer. Prerequisites wait for the listed quest rows/states. Timer + prerequisites requires both.";
+    case 2: case 3: return "Prerequisite pairs: another quest row and the state it must reach. A row can wait for up to six prerequisite rows. State 4 Complete means that row finished (for example its spawned enemies were defeated).";
+    case 4: return "Time from row activation until this row reaches Climax (state 3). Active only when Climax mode is Timer or Timer + Remaining HP.";
+    case 5: return "How this row reaches Climax (state 3). Default/immediate reaches it right away; Timer waits Climax timer; Remaining HP waits until the spawned enemy's HP reaches the threshold; Timer + Remaining HP requires both.";
+    case 6: return "Remaining enemy HP percentage (0..100) that triggers Climax. Example: 5 means Climax when the spawned enemy is at 5% HP or below. Active only with Remaining HP climax modes.";
+    case 7: return "Time from activation until this row ends (state 4 Complete). Active only when End mode is Timer.";
+    case 8: return "How this row completes. 1 Immediate ends at once; 2 Timer ends after End timer; 4 Defeat spawned enemies ends when this row's enemies die; 8 Family quota ends after the family defeat count is met.";
+    case 9: case 10: return "Family quota settings. Count is how many enemies of the selected enemy family must be defeated. Active only when End mode is 8 Family quota.";
+    case 11: return "Delay between row activation and enemy entry. Choice 1=0s, 2=30s, 3=60s, 4=120s, 5=180s, 6=300s. This does not gate prerequisites; it delays the spawn after the row starts.";
+    case 12: return "Effective enemy class slot C1..Cn from the mission enemy roster. The spawn uses that class's model and stats. Linked companion classes 113/118 cannot be spawned alone.";
+    case 13: return "Enemies spawned by this row. Limited by the selected class entry limit (maximum 16). A value of 0 or class 0 means no enemy for this row.";
+    case 14: return "Field entry volume name from this mission field's geometry_volume.gmvl. It decides where the enemy appears in the field.";
+    case 15: return "1 marks this row as a mission goal. All mission goal rows must complete for mission clear; 0 makes it a support wave that does not block completion by itself.";
+    case 16: return "1 uses one slot from the mission reserved entry pool. Requires this mission/field to provide a reserve pool plus a nonzero class and count.";
+    case 17: return "1 suppresses the enemy arrival notice; 0 shows it normally. Requires a nonzero class and count.";
+    case 18: return "Releases 0..16 reserved entry slots when this row completes. Requires a mission reserve pool.";
+    case 19: return "Spawn manager entry state: 0 Normal, 1 State 1, 2 State 2. Leave 0 unless the mission's stock rows require another state. Requires class/count.";
+    default: return "Quest flow controls spawn gates, Climax and row completion.";
+    }
+}
+
+static const char *quest_col_allowed(int col)
+{
+    switch (col) {
+    case 0: return "Ticks 0..mission time x30 (30 ticks = 1 second).";
+    case 1: return "0 default/immediate, 1 immediate, 2 timer, 4 prerequisites, 6 timer + prerequisites.";
+    case 2: return "Quest row Q1..Qn (not this row); up to 6 pairs.";
+    case 3: return "0 Waiting, 1 Active, 2 Entered/spawned, 3 Climax, 4 Complete (finished/defeated).";
+    case 4: return "Ticks 0..mission time x30.";
+    case 5: return "0 default, 1 immediate, 2 timer, 4 Remaining HP, 6 Timer + HP.";
+    case 6: return "0..100% remaining HP; Climax triggers at HP <= value.";
+    case 7: return "Ticks 0..mission time x30.";
+    case 8: return "1 immediate, 2 timer, 4 Defeat spawned enemies, 8 Family quota.";
+    case 9: return "0..127 defeated enemies.";
+    case 10: return "One enemy family ID from the mission roster.";
+    case 11: return "1=0s, 2=30s, 3=60s, 4=120s, 5=180s, 6=300s.";
+    case 12: return "Effective class C1..Cn from the mission roster.";
+    case 13: return "0..class entry limit (capped at 16).";
+    case 14: return "A valid volume name from this field's geometry_volume.gmvl.";
+    case 15: return "0 = support spawn, 1 = mission goal.";
+    case 16: return "0 = normal entry, 1 = reserve entry.";
+    case 17: return "0 = show arrival notice, 1 = suppress it.";
+    case 18: return "0..16 reserved slots released on completion.";
+    case 19: return "0 Normal, 1 State 1, 2 State 2.";
+    default: return "";
+    }
+}
+
+static const char *quest_col_deps(int col)
+{
+    switch (col) {
+    case 0: return "Active only for Start mode 2 Timer or 6 Timer + prerequisites.";
+    case 1: return "Modes 4/6 enable prerequisite cols 2/3. Modes 2/6 enable col 0.";
+    case 2: case 3: return "Active only for Start mode 4/6. Cross edits pairs, Triangle removes; needs at least one pair.";
+    case 4: return "Active only for Climax mode 2 or 6.";
+    case 5: return "Climax sets state 3. State 4 Complete means the row ended/was defeated.";
+    case 6: return "Active only for Climax mode 4 or 6.";
+    case 7: return "Active only for End mode 2 Timer.";
+    case 8: return "End 4 completes the row when enemies die -> state4. End 8 uses cols 9/10.";
+    case 9: case 10: return "Active only for End mode 8 Family quota.";
+    case 11: return "Applied after row start; it does not trigger prerequisites.";
+    case 12: case 13: return "Roster class/limit apply. Class deletion shifts IDs and removes rows.";
+    case 14: return "Must exist in this field's geometry_volume.gmvl.";
+    case 15: return "Goal rows block mission clear until completed; support rows do not.";
+    case 16: return "Needs a mission reserve pool and nonzero class/count.";
+    case 17: case 19: return "Needs nonzero class and count.";
+    case 18: return "Needs a mission reserve pool.";
+    default: return "";
+    }
 }
 
 static void format_ticks_seconds(uint32_t ticks, char *out, size_t cap)
@@ -2328,7 +2444,10 @@ static bool choose_value_picker(const char *title, const char *const *labels,
             ui_fill(40, y, 880, 28, pos == sel ? SELECTED : PANEL);
             ui_text_box(54, y + 5, 850, 22, 18, TEXT, labels[pos]);
         }
-        ui_text_box(40, 500, 880, 22, 15, GOLD, "Up/Down choose   Cross apply   Circle cancel");
+        char foot[160];
+        snprintf(foot, sizeof(foot), "Selected value: %u     Up/Down choose   Cross apply   Circle cancel",
+                 values[sel]);
+        ui_text_box(40, 500, 880, 22, 15, GOLD, foot);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = count - 1; }
@@ -2378,8 +2497,10 @@ static bool choose_spawn_class(const RbClassOption *opts, unsigned opt_count,
                      opts[idx].kind == 1 ? "  [donor]" : "");
             ui_text_box(54, y + 6, 852, 24, 17, TEXT, line);
         }
-        ui_text_box(40, 452, 880, 22, 15, GOLD,
-                    "Up/Down choose enemy   L/R page   Cross apply   Circle cancel");
+        char sfoot[160];
+        snprintf(sfoot, sizeof(sfoot), "Effective class C%u     Up/Down choose   L/R page   Cross apply   Circle cancel",
+                 order[sel] + 1);
+        ui_text_box(40, 452, 880, 22, 15, GOLD, sfoot);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; else sel = n - 1; }
@@ -2416,31 +2537,6 @@ static bool quest_col_disabled(const RbTr2 *t, uint32_t row, int col, unsigned r
     case 18: return !reserve_points;
     case 17: case 19: return !cls || !num;
     default: return false;
-    }
-}
-
-static const char *quest_col_help(int col)
-{
-    switch (col) {
-    case 0: return "Elapsed mission time before activation; requires Timer start mode.";
-    case 1: return "Start gate: 0/1 Immediate, 2 Timer, 4 Prerequisites, 6 Timer + prerequisites.";
-    case 2: case 3: return "Prerequisite quest rows/states; requires Prerequisites start mode.";
-    case 4: return "Time from activation to climax; requires Timer climax mode.";
-    case 5: return "Climax gate: 0/1 Immediate, 2 Timer, 4 Remaining HP, 6 Timer + Remaining HP.";
-    case 6: return "Remaining enemy HP threshold; requires Remaining HP climax mode.";
-    case 7: return "End timer; requires Timer end mode.";
-    case 8: return "End mode: 1 Immediate, 2 Timer, 4 Defeat spawned enemies, 8 Family quota.";
-    case 9: case 10: return "Family quota defeat count/family; requires Family quota end mode.";
-    case 11: return "Entry delay choice: 1=0s, 2=30s, 3=60s, 4=120s, 5=180s, 6=300s.";
-    case 12: return "One-based roster class slot; linked companion classes are excluded.";
-    case 13: return "Enemies spawned by this row, up to the selected class entry limit (max 16).";
-    case 14: return "Field spawn entry volume from geometry_volume.gmvl.";
-    case 15: return "Marks this spawn row as a mission goal.";
-    case 16: return "Uses the reserved entry pool; requires a mission reserve pool and class/count.";
-    case 17: return "Suppresses the enemy arrival notice; requires class/count.";
-    case 18: return "Reserved slots released on completion; requires a mission reserve pool.";
-    case 19: return "Spawn entry state 0..2; requires class/count.";
-    default: return "Quest flow controls spawn gates, climax, and completion.";
     }
 }
 
@@ -2586,9 +2682,14 @@ static bool quest_edit_prereqs(const RbTr2 *t, uint32_t row_id,
             }
             ui_text_box(54, y + 7, 850, 24, 17, TEXT, line);
         }
-        ui_text_box(40, 486, 880, 22, 15, GOLD,
+        ui_fill(40, 372, 880, 104, PANEL);
+        ui_text_box(52, 376, 856, 18, 13, GOLD, "STATE GUIDE");
+        ui_text_box(52, 394, 856, 80, 12, TEXT,
+                    "0 Waiting: not started. 1 Active: running. 2 Entered: enemies spawned. 3 Climax: climax gate reached. 4 Complete: row finished (with End mode 4, its spawned enemies were defeated).\n"
+                    "For 'Q1 dies then Q2 spawns': set Q2 Start mode = 4 Prerequisites, add prerequisite Q1 with state 4 Complete, then set Q2 Entry delay.");
+        ui_text_box(40, 480, 880, 18, 13, GOLD,
                     "Up/Down select   Cross add/edit   Triangle remove   Circle back");
-        ui_text_box(40, 512, 880, 20, 13, MUTED, status);
+        ui_text_box(40, 502, 880, 18, 12, MUTED, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_CIRCLE) return changed;
@@ -2743,19 +2844,19 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
         ui_text_box(28, 40, 900, 18, 13, MUTED,
                     "Grayed columns are inactive under the current condition/entry pool and cannot be edited.");
         for (int c = 0; c < 20 && c < (int)t->fields; ++c) {
-            int y = 60 + c * 21;
+            int y = 58 + c * 20;
             bool disabled = quest_col_disabled(t, (uint32_t)row, c, enc->reserve_points);
-            ui_fill(24, y, 900, 20, c == cur ? SELECTED : PANEL);
-            ui_text_box(34, y + 2, 270, 18, 15, disabled ? DIM : TEXT, quest_col_label(c));
+            ui_fill(24, y, 556, 19, c == cur ? SELECTED : PANEL);
+            ui_text_box(32, y + 2, 166, 17, 14, disabled ? DIM : TEXT, quest_col_label(c));
             char value[160];
             if (c == 12) {
                 uint8_t v = 0;
                 cell_u8(t, c, (uint32_t)row, 0, &v);
                 if (v >= 1 && v <= opt_count) {
                     unsigned cls_limit = opts[v - 1].limit ? opts[v - 1].limit : 16;
-                    snprintf(value, sizeof(value), "%u  %s (%s) limit %u", v, opts[v - 1].display,
+                    snprintf(value, sizeof(value), "C%u %s (%s) lim %u", v, opts[v - 1].display,
                              opts[v - 1].model, cls_limit);
-                } else snprintf(value, sizeof(value), "%u  (no enemy)", v);
+                } else snprintf(value, sizeof(value), "C%u (no enemy)", v);
             } else if (c == 14) {
                 uint32_t len = 0; const uint8_t *cc = rb_tr2_cell(t, c, (uint32_t)row, &len);
                 if (cc) { size_t n = strnlen((const char *)cc, len < 150 ? len : 150); memcpy(value, cc, n); value[n] = 0; }
@@ -2766,12 +2867,23 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
                     format_ticks_seconds(ticks, value, sizeof(value));
                 else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
             } else describe_quest_cell(t, c, (uint32_t)row, value, sizeof(value));
-            ui_text_box(310, y + 2, 600, 18, 15, disabled ? DIM : ACCENT, value);
+            ui_text_box(202, y + 2, 372, 17, 14, disabled ? DIM : ACCENT, value);
         }
-        ui_text_box(28, 488, 900, 20, 14, GOLD,
+        /* Large guide panel occupies the vacant right side of the screen. */
+        ui_fill(592, 56, 344, 406, PANEL);
+        ui_text_box(602, 62, 324, 20, 17, GOLD, quest_col_label(cur));
+        ui_text_box(602, 82, 324, 14, 10, DIM, quest_col_key(cur));
+        ui_text_box(602, 100, 324, 16, 13, GOLD, "WHAT IT DOES");
+        ui_text_box(602, 118, 324, 98, 13, TEXT, quest_col_help(cur));
+        ui_text_box(602, 220, 324, 16, 13, GOLD, "ALLOWED VALUES / MEANING");
+        ui_text_box(602, 238, 324, 82, 13, ACCENT, quest_col_allowed(cur));
+        ui_text_box(602, 324, 324, 16, 13, GOLD, "DEPENDENCIES / EFFECT");
+        ui_text_box(602, 342, 324, 112, 13, MUTED, quest_col_deps(cur));
+        ui_text_box(24, 474, 912, 20, 14, GOLD,
                     "Up/Down column   Cross edit (legal choices only)   Circle back");
-        ui_text_box(28, 510, 900, 20, 13, MUTED, status);
-        ui_text_box(28, 530, 900, 12, 11, MUTED, quest_col_help(cur));
+        ui_text_box(24, 497, 912, 18, 12, TEXT, status);
+        ui_text_box(24, 519, 912, 18, 12, MUTED,
+                    "Flow: Start mode -> enemy enters after delay -> Climax (state3) -> End mode -> Complete (state4). Right panel explains the selected column.");
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) cur = (cur + 19) % 20;
@@ -2779,7 +2891,7 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
         if (p & SCE_CTRL_CIRCLE) return;
         if (!(p & SCE_CTRL_CROSS)) continue;
         if (quest_col_disabled(t, (uint32_t)row, cur, enc->reserve_points)) {
-            snprintf(status, sizeof(status), "Inactive: %s", quest_col_help(cur));
+            snprintf(status, sizeof(status), "%s is inactive here. %s", quest_col_label(cur), quest_col_deps(cur));
             continue;
         }
         bool changed = false;
@@ -2919,7 +3031,9 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
                 bool auto_family = false, auto_defeat_num = false;
                 uint8_t auto_fam = 0, auto_def_num = 1;
                 if (cur == 1) {
-                    static const char *labels[] = {"0/1 - Immediate", "2 - Timer", "4 - Prerequisites", "6 - Timer + prerequisites"};
+                    static const char *labels[] = {
+                        "0 - Default / immediate", "1 - Immediate", "2 - Timer",
+                        "4 - Prerequisites", "6 - Timer + prerequisites"};
                     uint32_t vals[] = {0,1,2,4,6};
                     picked = choose_value_picker("Start condition", labels, vals, 5, v, &nv);
                     if (picked && (nv == 4 || nv == 6)) {
@@ -2941,7 +3055,9 @@ static void edit_quest_row(RbEncounter *enc, uint32_t source_id,
                         }
                     }
                 } else if (cur == 5) {
-                    static const char *labels[] = {"0/1 - Immediate", "2 - Timer", "4 - Remaining HP", "6 - Timer + Remaining HP"};
+                    static const char *labels[] = {
+                        "0 - Default", "1 - Immediate", "2 - Timer",
+                        "4 - Remaining HP", "6 - Timer + Remaining HP"};
                     uint32_t vals[] = {0,1,2,4,6};
                     picked = choose_value_picker("Climax condition", labels, vals, 5, v, &nv);
                 } else if (cur == 8) {
@@ -3099,18 +3215,19 @@ static void open_spawns_screen(void)
         ui_begin();
         unsigned deleted_count = 0;
         for (unsigned q = 0; q < 256; ++q) if (working.deleted_quests[q]) ++deleted_count;
-        ui_text_box(28, 14, 900, 30, 23, GOLD, "Mission spawns / quest_flow.tr2");
-        char sub[220];
-        snprintf(sub, sizeof(sub), "%u quest rows  %u enemy classes  %u spawn volumes  %u row(s) marked deleted",
+        ui_text_box(24, 10, 912, 28, 22, GOLD, "Mission spawns / quest_flow.tr2 — effective order Q1..Qn");
+        char sub[240];
+        snprintf(sub, sizeof(sub), "%u quest rows  %u enemy classes  %u spawn volumes  %u stock row(s) marked deleted",
                  t->count, opt_count ? opt_count : enc->class_count, enc->volume_count, deleted_count);
-        ui_text_box(28, 44, 900, 22, 15, MUTED, sub);
-        ui_text_box(28, 66, 900, 16, 12, DIM, "Class deletions remove their spawn rows and remap remaining class IDs on build.");
+        ui_text_box(24, 38, 912, 20, 14, MUTED, sub);
+        ui_text_box(24, 58, 912, 18, 13, DIM,
+                    "List order matches build. Row IDs are compacted after deletion; deleted enemy classes remove their rows.");
         unsigned start = sel > 9 ? sel - 9 : 0;
         for (unsigned r = 0; r < 10 && start + r < t->count; ++r) {
             uint32_t row = start + r;
-            int y = 86 + (int)r * 37;
-            ui_fill(24, y, 912, 33, row == sel ? SELECTED : PANEL);
-            char vol[64] = "", line[260];
+            int y = 84 + (int)r * 36;
+            ui_fill(24, y, 574, 32, row == sel ? SELECTED : PANEL);
+            char vol[64] = "", line[220];
             int c_start = rb_tr2_column(t, "quest_flow_start_condition");
             int c_end = rb_tr2_column(t, "quest_flow_end_condition");
             int c_cls = rb_tr2_column(t, "quest_flow_enemy_entry_class_id");
@@ -3130,12 +3247,32 @@ static void open_spawns_screen(void)
             const char *cname = "none";
             if (cls >= 1 && cls <= opt_count) cname = opts[cls - 1].display;
             else if (cls >= 1 && cls <= enc->class_count) cname = enc->class_display[cls - 1];
-            snprintf(line, sizeof(line), "Q%-4u %s  %u:%-16.16s x%u  vol %-20.20s st %u end %u delay %u",
+            snprintf(line, sizeof(line), "Q%-2u %s C%-2u %-12.12s x%-2u %-14.14s S%u E%u D%u",
                      rd32_local(t, row), goal ? "GOAL" : "    ", cls, cname, num, vol, sc, ec, del);
-            ui_text_box(34, y + 6, 894, 24, 15, TEXT, line);
+            ui_text_box(32, y + 7, 556, 22, 14, TEXT, line);
         }
-        ui_text_box(28, 486, 900, 24, 16, GOLD, "Up/Down spawn   Cross edit   Select add spawn   Triangle delete   Square restore   Circle back");
-        ui_text_box(28, 512, 900, 22, 15, TEXT, status);
+        /* Right-side guide panel uses the otherwise vacant half of the screen. */
+        ui_fill(612, 70, 324, 404, PANEL);
+        ui_text_box(622, 78, 304, 20, 16, GOLD, "QUEST FLOW GUIDE");
+        ui_text_box(622, 102, 304, 364, 12, TEXT,
+                    "Lifecycle: Start -> enemy enters -> Climax -> End -> state4 Complete.\n"
+                    "Start: 0/1 immediate, 2 timer, 4 prerequisites, 6 timer+prereq.\n"
+                    "Prereq state: 0 Wait, 1 Active, 2 Entered, 3 Climax, 4 Complete.\n"
+                    "End: 1 immediate, 2 timer, 4 defeat spawned, 8 family quota.\n"
+                    "End 4 completes a row when its spawned enemies die.\n"
+                    "Entry delay 1..6 = 0/30/60/120/180/300s after row start.\n"
+                    "\n"
+                    "Example Q1 dies -> Q2 / Q3:\n"
+                    "Q1: Goal 1, End mode 4.\n"
+                    "Q2: Start 4; prerequisite Q1 state 4; End 4.\n"
+                    "Q3: Start 4; prerequisite Q1 state 4; End 4; Delay 3 = 60s.\n"
+                    "If Q3 waits for Q2 to die, use Q2 state 4 instead.\n"
+                    "State 3 Climax is NOT death; state 4 Complete = finished.");
+        ui_text_box(24, 476, 912, 18, 13, GOLD,
+                    "Up/Down spawn   Cross edit   Select add spawn   Triangle delete");
+        ui_text_box(24, 494, 912, 18, 13, GOLD,
+                    "Square restore stock deleted rows   Circle back");
+        ui_text_box(24, 514, 912, 20, 13, TEXT, status);
         ui_present();
         uint32_t p = poll_pressed();
         if (p & SCE_CTRL_UP) { if (sel) --sel; }
@@ -4640,6 +4777,7 @@ typedef struct {
     volatile int cancel;
     volatile int ok;
     volatile int cancellable;
+    volatile int lock;
     volatile unsigned current;
     volatile unsigned total;
     char phase[180];
@@ -4650,16 +4788,27 @@ typedef struct {
 } BuildJob;
 static BuildJob build_job;
 
+static void build_job_lock(BuildJob *job)
+{
+    while (__sync_lock_test_and_set(&job->lock, 1)) sceKernelDelayThread(1000);
+}
+static void build_job_unlock(BuildJob *job)
+{
+    __sync_synchronize();
+    __sync_lock_release(&job->lock);
+}
+
 static void build_progress_callback(void *user, const char *phase, unsigned current,
                                     unsigned total, bool cancellable)
 {
     BuildJob *job = user;
     if (!job) return;
+    build_job_lock(job);
     snprintf(job->phase, sizeof(job->phase), "%s", phase ? phase : "");
     job->current = current;
     job->total = total;
     job->cancellable = cancellable ? 1 : 0;
-    __sync_synchronize();
+    build_job_unlock(job);
 }
 
 static int build_thread_entry(SceSize args, void *argp)
@@ -4673,9 +4822,11 @@ static int build_thread_entry(SceSize args, void *argp)
     hooks.cancel = &job->cancel;
     char msg[260] = "";
     bool ok = rb_game_build_ex(&game, edits, edit_count, &hooks, msg, sizeof(msg));
+    build_job_lock(job);
     snprintf(job->message, sizeof(job->message), "%s", msg);
     job->end_us = (uint64_t)sceKernelGetSystemTimeWide();
     job->ok = ok ? 1 : 0;
+    build_job_unlock(job);
     __sync_synchronize();
     job->done = 1;
     return 0;
@@ -4697,19 +4848,27 @@ static void do_build(void)
     build_job.start_us = (uint64_t)sceKernelGetSystemTimeWide();
     snprintf(build_job.phase, sizeof(build_job.phase), "Starting build of %u saved draft(s)...", edit_count);
     SceUID thid = sceKernelCreateThread("ge2rb_build", build_thread_entry, 0x10000100,
-                                        512 * 1024, 0, 0, NULL);
+                                        1024 * 1024, 0, 0, NULL);
     bool ok = false;
     if (thid >= 0 && sceKernelStartThread(thid, 0, NULL) >= 0) {
         for (;;) {
             uint64_t now = (uint64_t)sceKernelGetSystemTimeWide();
             unsigned elapsed = (unsigned)((now - build_job.start_us) / 1000000ull);
-            ui_compile_progress(build_job.phase, build_job.current, build_job.total,
-                                elapsed, build_job.cancellable != 0);
+            char phase_copy[180];
+            build_job_lock(&build_job);
+            snprintf(phase_copy, sizeof(phase_copy), "%s", build_job.phase);
+            unsigned bcur = build_job.current, btot = build_job.total;
+            bool bcancel = build_job.cancellable != 0;
+            build_job_unlock(&build_job);
+            ui_compile_progress(phase_copy, bcur, btot, elapsed, bcancel);
             if (build_job.done) break;
             uint32_t p = poll_pressed();
-            if (build_job.cancellable && (p & SCE_CTRL_CIRCLE)) {
+            if (bcancel && (p & SCE_CTRL_CIRCLE)) {
                 build_job.cancel = 1;
-                snprintf(build_job.phase, sizeof(build_job.phase), "Cancelling after the current resource step...");
+                build_job_lock(&build_job);
+                snprintf(build_job.phase, sizeof(build_job.phase),
+                         "Cancelling after the current resource step...");
+                build_job_unlock(&build_job);
             }
             sceKernelDelayThread(16000);
         }
@@ -4734,6 +4893,9 @@ static void do_build(void)
                                    build_job.end_us - build_job.start_us : 0) / 1000000ull);
     snprintf(status, sizeof(status), "%s", build_job.message);
     log_write("Build %s in %us: %s", ok ? "OK" : "FAILED", elapsed, build_job.message);
+    /* Drop every cached glyph and re-upload the full font atlas after the
+     * long build loop so no stale atlas cell or GL state can garble labels. */
+    ui_reset_cache();
     for (;;) {
         ui_begin();
         ui_text_box(70, 122, 820, 46, 27, ok ? ACCENT : GOLD,

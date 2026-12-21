@@ -6,6 +6,7 @@
 
 void ui_init(void);
 void ui_begin(void);
+void ui_reset_cache(void);
 void ui_present(void);
 void ui_loading(const char *message, unsigned current, unsigned total);
 void ui_compile_progress(const char *phase, unsigned current, unsigned total,

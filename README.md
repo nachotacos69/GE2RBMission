@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.20` is a standalone PS Vita homebrew editor for the North American
+Build `00.21` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, PSP grid keyboard,
 persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.20.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.21.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -82,16 +82,18 @@ rapid tapping.
 - Time, rank/difficulty and field ID are adjustable with Left/Right. Changing
   rank on a normal mission also updates its Mission Order category (`+0xf0`);
   hidden continuation categories (241–254) are preserved.
-- **Enemies**: the mission roster and the donor enemy database are sorted by
-  `MS_...` model order (for example `MS_012N_caligula`); Up/Down selects,
-  **L/R** (shoulder or d-pad) pages, and the list shows live replacement,
-  added and deleted state. **Cross** inspects stats and edits localized display
-  names (3 bars); **Square** opens the donor enemy database and replaces the
-  selected class (all class TR2 tables plus donor model and
+- **Enemies**: the mission roster is listed in effective class ID order
+  `C1..Cn` (the donor enemy database is sorted by `MS_...` model); Up/Down
+  selects, **Left/Right** pages, and each row shows its assigned class ID plus
+  original / replaced / added state. Deleted classes are removed from the
+  active list and later class IDs are compacted in order; **R** restores
+  hidden deleted classes if needed. **Cross** inspects stats and edits
+  localized display names (3 bars); **Square** opens the donor enemy database
+  and replaces the selected class (all class TR2 tables plus donor model and
   `state_meta_info.emi` are imported into the target slot); **Select** adds a
-  whole donor class as a new roster entry; **Triangle** deletes the class with
-  every `quest_flow` spawn row that uses it, remaps remaining class IDs and
-  wave `enemy_entry_table` references, or restores a deleted class. Controlled
+  whole donor class as a new roster entry (assigned the next `C` ID); **Triangle**
+  deletes the class with every `quest_flow` spawn row that uses it and remaps
+  remaining class IDs and wave `enemy_entry_table` references. Controlled
   additions can grow the roster beyond nine classes up to the 12-class limit.
   Duplicate final behavior names are rejected at build time.
 - **Cross-field enemies**: when a replaced/added class comes from another map,
@@ -162,7 +164,16 @@ rapid tapping.
   compacted row IDs, prerequisites and remapped class IDs are shown in the
   live preview exactly as they will be written, while edits are mapped back
   to the original/synthetic source row so class deletion/replacement no longer
-  jumbles the list or drops edited values.
+  jumbles the list or drops edited values. The spawn list and rule editor both
+  include a large guide panel describing the selected column, legal values,
+  dependencies and the row lifecycle.
+  **Quest flow quick recipe:** `Q1 dies -> Q2 spawns`: set Q1 Goal `1` and End
+  mode `4` (Defeat spawned enemies); set Q2 Start mode `4` (Prerequisites) with
+  prerequisite Q1 state `4` (Complete), End mode `4`, and the desired Entry
+  delay (`1..6` = 0/30/60/120/180/300 s after Q2 starts). If Q3 should also
+  appear after Q1 dies, give it prerequisite Q1 state `4` and its own delay;
+  if Q3 should wait for Q2 to die, use prerequisite Q2 state `4`. State `3`
+  Climax is not death/completion; state `4` Complete is finished.
 - **Survival mission creation and phase chains**: the mission editor has a
   bottom **Create Survival Mission / Survival Mission Chain** row after
   Mission BGM. Phase 1 is the current mission; **Select** adds a free unlinked
@@ -351,7 +362,7 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.20.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.21.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
