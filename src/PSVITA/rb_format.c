@@ -107,11 +107,12 @@ uint8_t *rb_blz4_decode(const uint8_t *src, size_t src_size, size_t expected)
     size_t done = 0;
     for (unsigned k = 1; k <= n; ++k) {
         unsigned idx = k % n;
-        size_t got = 0;
-        void *part = tinfl_decompress_mem_to_heap(chunk[idx], clen[idx], &got, TINFL_FLAG_PARSE_ZLIB_HEADER);
-        if (!part) { free(out); return NULL; }
-        if (done + got > (size_t)esize) { free(part); free(out); return NULL; }
-        memcpy(out + done, part, got); done += got; free(part);
+        /* Inflate straight into the bounded final buffer: avoid a growing
+         * temporary heap allocation and copy for every compressed block. */
+        size_t got = tinfl_decompress_mem_to_mem(out + done, (size_t)esize - done,
+            chunk[idx], clen[idx], TINFL_FLAG_PARSE_ZLIB_HEADER);
+        if (got == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED) { free(out); return NULL; }
+        done += got;
     }
     if (done != (size_t)esize) { free(out); return NULL; }
     uint8_t digest[16]; md5_bytes(out, done, digest);
@@ -662,6 +663,11 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                   uint8_t *out[RB_LOCALES], size_t out_size[RB_LOCALES],
                   char *error, size_t error_cap)
 {
+    /* Intern identical length-prefixed pool blocks, as stock KST tables do.
+     * This is byte equality, not text normalization: all locale bytes and
+     * NPC pair flags remain exactly unchanged. */
+    typedef struct { uint32_t hash, offset, size; } PoolBlock;
+    PoolBlock *pool_blocks = NULL;
     memset(out, 0, sizeof(uint8_t *) * RB_LOCALES);
     memset(out_size, 0, sizeof(size_t) * RB_LOCALES);
     if (orig[0].stride != 312) { snprintf(error, error_cap, "Unexpected mission KST stride"); return false; }
@@ -877,6 +883,10 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
         if (!buf_reserve(&b, rows_bytes)) { free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail; }
         b.size = new_rows_off + rows_bytes;
         size_t pool_off = b.size;
+        size_t pool_slots = 1;
+        while (pool_slots < (size_t)n * 7u * 2u) pool_slots *= 2;
+        pool_blocks = calloc(pool_slots, sizeof(*pool_blocks));
+        if (!pool_blocks) { free(b.data); snprintf(error, error_cap, "Out of memory"); goto fail; }
         for (int i = 0; i < n && error; ++i) {
             uint16_t id = ids[i];
             const RbEdit *ed = find_edit(edits, edit_count, id);
@@ -1097,15 +1107,35 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
                     }
                     ptr = new_at;
                 }
+                size_t block_size = b.size - pool_off;
+                uint32_t hash = 2166136261u;
+                for (size_t bi = pool_off; bi < b.size; ++bi)
+                    hash = (hash ^ b.data[bi]) * 16777619u;
+                size_t slot = hash & (pool_slots - 1);
+                while (pool_blocks[slot].size) {
+                    const PoolBlock *p = &pool_blocks[slot];
+                    if (p->hash == hash && p->size == block_size &&
+                        !memcmp(b.data + p->offset, b.data + pool_off, block_size)) {
+                        ptr = p->offset;
+                        b.size = pool_off; /* discard this duplicate only */
+                        break;
+                    }
+                    slot = (slot + 1) & (pool_slots - 1);
+                }
+                if (!pool_blocks[slot].size) {
+                    pool_blocks[slot] = (PoolBlock){hash, ptr, (uint32_t)block_size};
+                }
                 wr32(row + var_offsets[vi], ptr);
                 pool_off = b.size;
             }
             memcpy(b.data + new_rows_off + (size_t)i * 312, row, 312);
         }
+        free(pool_blocks); pool_blocks = NULL;
         out[lang] = b.data; out_size[lang] = b.size;
     }
     return true;
 fail:
+    free(pool_blocks);
     rb_kst_free_outputs(out);
     return false;
 }

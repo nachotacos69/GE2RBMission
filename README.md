@@ -1,13 +1,13 @@
 # GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
 
-Build `00.24` is a standalone PS Vita homebrew editor for the North American
+Build `00.25` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
 GE2 Mission Editor Vita UI foundation (`vitaGL`, PVF fonts, US QWERTY on-screen
 keyboard, persistent logs, staged rePatch output) with a new PCSE00789 backend.
 
 ## Using the build
 
-Install `GE2RBMission-00.24.vpk` and copy the files from `data/` to
+Install `GE2RBMission-00.25.vpk` and copy the files from `data/` to
 `ux0:data/GE2RBMission/` (the same folder stores logs, `project.bin` and future
 backups):
 
@@ -217,16 +217,21 @@ rapid tapping.
   looped tracks call `sceAtracSetLoopNum(..., INFINITE)`, avoiding the
   previous `0x80630017` errors for non-looping tracks.
 - Mission editor **Start** saves the draft to
-  `ux0:data/GE2RBMission/project.bin` format 08 (formats 02–07 migrate
-  automatically on load). Format 08 adds the player-count roster mode and the
-  eight `StartVolumeName_str` entry names; format 07 added survival chain root
-  fields; format 06 added the expected-enemy Aragami card list alongside
+  `ux0:data/GE2RBMission/project.bin` format 09 (formats 02–08 migrate
+  automatically on load). Format 09 compresses the record payload with a
+  zlib-wrapped DEFLATE stream and records the schema, draft count, expanded
+  size and packed size in a checked header. Format 08 added the player-count
+  roster mode and eight `StartVolumeName_str` entry names; format 07 added
+  survival chain root fields; format 06 added the expected-enemy Aragami card list alongside
   format 05's reward arrays, format 04's expanded class ops (12 slots) and
   per-mission Link Support Device slots/custom device data; the mislabelled
   legacy `+0x11c` edit is dropped during 05->06 migration.
   Saves keep `project.bin.prev` and storage keeps `project.bin.first`; the
-  loader recovers complete drafts from truncated or older-format files
-  instead of discarding the project.
+  loader recovers complete drafts from truncated legacy files, or tries backups
+  when a compressed file fails its size/checksum checks. Unchanged saves skip
+  disk writes; backup replacement is staged and verified. Format 09 remains
+  tied to the version-08 record layout, not a portable interchange format.
+  Older editor builds cannot read format 09; keep a backup before downgrading.
 - Clone allocation: every custom mission uses a free-mission ID in the
   `20000..29999` range after the highest stock free ID (current stock max
   `21312`, so new clones start at `21313`). The game's MissionOrder parser
@@ -382,16 +387,18 @@ make patches
 
 (`make` runs `vita` and `patches`.) Output is written to
 `/storage/emulated/0/GEB_TOOLS/GE2RBMission/`:
-`GE2RBMission-00.24.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
+`GE2RBMission-00.25.vpk`, `data/*` (including `icons.vdb`, `missionorder.self` and
 `self_auth.bin`), `patches/PCSE00789/01.01/*`, and this README.
 
 ## Notes and limitations
 
 - `catalog.vcat` format 03 contains all 955 missions × 3 locales including
   `mission.kst` row `+0xf0` category/rank used by the Mission Order screens
-  and survival chain fields at `+0x102`/`+0x110`/`+0x112`. Project format 08
-  stores player-count and entry-point drafts in addition to survival root
-  chains; formats 02–07 migrate automatically.
+  and survival chain fields at `+0x102`/`+0x110`/`+0x112`. Project format 09
+  stores compressed player-count, entry-point and other draft data; formats
+  02–08 migrate automatically. The KST writer interns byte-identical
+  length-prefixed variable blocks within each locale, reducing duplicate
+  mission strings and support rosters without altering their contents.
 - Clones use isolated donor copies with identifiers
   `<XXXX>_<field>_CustomNN` (four-digit free-mission donor suffix); up to the unused `god_game.res` module slots
   can be assigned in one project, subject to each slot's name-buffer capacity

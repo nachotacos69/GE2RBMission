@@ -9,6 +9,7 @@
 #include "bgm.h"
 #include "audio.h"
 #include "enemy_db.h"
+#include "project_format.h"
 
 #include <psp2/ctrl.h>
 #include <psp2/touch.h>
@@ -27,7 +28,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.24"
+#define BUILD_VERSION "00.25"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -562,34 +563,20 @@ static void migrate_old_overrides(RbEdit *dst, const RbOverrideOld *src, unsigne
                                     0, 0, -1, src[i].value, src[i].size)) break;
     }
 }
-static void backup_project(void)
-{
-    FILE *in = fopen(DATA_DIR "/project.bin", "rb");
-    if (!in) return;
-    FILE *out = fopen(DATA_DIR "/project.bin.prev", "wb");
-    if (!out) { fclose(in); return; }
-    uint8_t buf[4096];
-    size_t n;
-    bool ok = true;
-    while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
-    if (ferror(in)) ok = false;
-    if (fclose(out) != 0) ok = false;
-    fclose(in);
-    if (!ok) remove(DATA_DIR "/project.bin.prev");
-}
+static bool project_primary_valid;
 static bool save_project(void)
 {
-    size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
-    uint8_t *buf = calloc(1, total);
-    if (!buf) return false;
-    memcpy(buf, "GE2RBD08", 8);
-    buf[8] = 1;
-    buf[12] = (uint8_t)edit_count; buf[13] = (uint8_t)(edit_count >> 8);
-    buf[14] = (uint8_t)(edit_count >> 16); buf[15] = (uint8_t)(edit_count >> 24);
-    if (edit_count) memcpy(buf + 16, edits, (size_t)edit_count * sizeof(RbEdit));
-    backup_project();
-    bool ok = storage_write(DATA_DIR "/project.bin", buf, total);
+    size_t total = 0;
+    uint8_t *buf = rb_project_pack(edits, edit_count, sizeof(RbEdit), &total);
+    if (!buf) {
+        snprintf(status, sizeof(status), "Cannot compress project; existing saved files kept.");
+        return false;
+    }
+    bool ok = storage_write_project(DATA_DIR "/project.bin", buf, total, project_primary_valid);
+    if (ok) project_primary_valid = true;
+    else snprintf(status, sizeof(status), "Project save failed; previous file retained. Retry saving.");
+    if (ok) log_write("Project compression: drafts=%u raw=%u stored=%u", edit_count,
+                      (unsigned)((size_t)edit_count * sizeof(RbEdit)), (unsigned)total);
     free(buf);
     return ok;
 }
@@ -608,12 +595,39 @@ static bool parse_project_file(const char *path, bool *migrated)
     bool format06 = !memcmp(hdr, "GE2RBD06", 8);
     bool format07 = !memcmp(hdr, "GE2RBD07", 8);
     bool format08 = !memcmp(hdr, "GE2RBD08", 8);
-    if (!format02 && !format03 && !format04 && !format05 && !format06 && !format07 && !format08) {
+    bool format09 = !memcmp(hdr, "GE2RBD09", 8);
+    if (!format02 && !format03 && !format04 && !format05 && !format06 && !format07 && !format08 && !format09) {
         log_warn("Project %s: unknown format %.8s", path, (const char *)hdr);
         fclose(f); return false;
     }
     unsigned declared = hdr[12] | (unsigned)hdr[13] << 8 | (unsigned)hdr[14] << 16 | (unsigned)hdr[15] << 24;
     if (declared > RB_MAX_EDITS) { fclose(f); log_warn("Project %s: too many drafts (%u)", path, declared); return false; }
+    if (format09) {
+        /* Bound both input allocation and decompression by our draft limit,
+         * never by an unchecked expanded-size field from the file. */
+        size_t limit = RB_PROJECT_HEADER_SIZE + (size_t)RB_MAX_EDITS * sizeof(RbEdit) * 2u;
+        if ((size_t)sz > limit || sz < (long)RB_PROJECT_HEADER_SIZE) { fclose(f); return false; }
+        uint8_t *file_data = malloc((size_t)sz);
+        if (!file_data) { fclose(f); return false; }
+        rewind(f);
+        bool read_ok = fread(file_data, 1, (size_t)sz, f) == (size_t)sz;
+        fclose(f);
+        size_t raw_size = 0;
+        uint8_t *records = read_ok ? rb_project_unpack(file_data, (size_t)sz, declared,
+                                                       sizeof(RbEdit), &raw_size) : NULL;
+        free(file_data);
+        if (!records) {
+            log_warn("Project %s: invalid compressed payload; trying backup", path);
+            return false;
+        }
+        if (raw_size) memcpy(edits, records, raw_size);
+        free(records);
+        edit_count = declared;
+        *migrated = false;
+        log_write("Loaded compressed project %s: %u draft(s), stored=%u raw=%u", path,
+                  declared, (unsigned)sz, (unsigned)raw_size);
+        return true;
+    }
     size_t rec = format08 ? sizeof(RbEdit) : format07 ? sizeof(RbEdit07) :
                  format06 ? sizeof(RbEdit06) : format05 ? sizeof(RbEdit05) :
                  format04 ? sizeof(RbEdit04) : format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
@@ -827,7 +841,7 @@ static bool parse_project_file(const char *path, bool *migrated)
     }
     fclose(f);
     edit_count = count;
-    *migrated = !format08;
+    *migrated = true;
     log_write("Loaded project %s: %u draft(s)", path, count);
     return true;
 }
@@ -842,6 +856,7 @@ static void load_project(void)
         bool m = false;
         if (parse_project_file(candidates[i], &m)) {
             loaded = true; migrated = m;
+            project_primary_valid = i == 0;
             if (i) log_warn("Recovered drafts from backup %s", candidates[i]);
         }
     }
@@ -4666,9 +4681,9 @@ static bool save_working_to_drafts(void)
         slot = edits + edit_count++;
     }
     *slot = working;
-    save_project();
+    bool saved = save_project();
     rebuild_visible();
-    return true;
+    return saved;
 }
 
 static void open_editor(uint16_t id, bool clone_new)
@@ -5228,9 +5243,9 @@ static void delete_clone_draft(uint16_t id)
     unsigned idx = (unsigned)(e - edits);
     for (unsigned i = idx; i + 1 < edit_count; ++i) edits[i] = edits[i + 1];
     if (edit_count) --edit_count;
-    save_project();
+    bool saved = save_project();
     rebuild_visible();
-    snprintf(status, sizeof(status), "Deleted custom draft %u.", id);
+    if (saved) snprintf(status, sizeof(status), "Deleted custom draft %u.", id);
 }
 int main(void)
 {

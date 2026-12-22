@@ -769,3 +769,31 @@ Updated: 2026-12-21 (build 00.16 continuation session)
   group-6 entry parsing/rewriting on stock and clone modules, and invalid entry
   names. Verified host build + `tests/host_validate.py`,
   `tests/test_ge2rb_formats.py`, `make vita` publishing 00.24.
+
+## 2026-12-22 editor build 00.25 — compressed projects and smaller KST builds
+
+- Read `/storage/emulated/0/GE2RB/logs/editor.log` and
+  `editor.previous.log`. The supplied two-draft project was 86,232 bytes;
+  project writes took about 0.1 seconds. The previous log's clone build took
+  about 27 seconds, including KST/module work and compression. No save or
+  runtime error was present.
+- Benchmarked miniz level 6/8/10 on the three stock KSTs: level 10 saved only
+  ~0.17–0.18% versus level 6 while taking ~60–70% more host CPU. Kept the
+  balanced default instead of slowing all rePatch output compression.
+- Project format `GE2RBD09` compresses the existing v08 fixed-record payload
+  using zlib/DEFLATE, with explicit schema/codec/count/raw-size/packed-size
+  fields and strict bounded decompression. Formats 02–08 still migrate on
+  load. The supplied project round-trips byte-exactly and shrinks from 86,232
+  to 2,322 bytes (97.3%).
+- Project writes skip unchanged data. Changed writes stage and verify output,
+  preserve `.first`, and rotate `.prev` only after successful staging. Recovery
+  saves do not rotate a corrupt primary over the known-good backup. Tests cover
+  failed backup staging and recovery writes.
+- KST pool blocks are interned by exact bytes within each locale. Compared with
+  the prior host build, compressed KST payloads shrank 17.5%, 11.1%, and 16.3%
+  across the three locales. All 958 rows x 3 locale logical contents match the
+  baseline exactly. `rb_blz4_decode` now inflates into its bounded final buffer
+  instead of allocating/copying a temporary for every block.
+- Verified `tests/test_project_format.py` (round-trip, malformed/truncated
+  inputs, maximum project, storage recovery), `tests/test_ge2rb_formats.py`,
+  host build + `tests/host_validate.py`, and `make vita` publishing 00.25.

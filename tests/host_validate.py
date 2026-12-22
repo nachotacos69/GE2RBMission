@@ -40,6 +40,17 @@ def assert_inline_tables(module):
                     module.label, lang, group, entry.label, hex(rel), stored, hex(lo), hex(hi))
 
 
+def assert_kst_pool_interned(table):
+    seen = {}
+    for row in table.rows.values():
+        for offset, unit in ((0x11c, 2), (0x120, 2), (0x124, 1), (0x128, 1),
+                             (0x12c, 1), (0x130, 1), (0x134, 1)):
+            ptr = struct.unpack_from('<I', row, offset)[0]
+            count = struct.unpack_from('<H', table.data, ptr)[0]
+            block = table.data[ptr:ptr + 2 + count * unit]
+            assert seen.setdefault(block, ptr) == ptr, (offset, ptr, seen[block])
+
+
 def field_route_files(game, mission_ids):
     """Map route/stbl label -> payload set for every model in field missions."""
     if isinstance(mission_ids, int):
@@ -85,6 +96,8 @@ def main(root):
     with GameTree(root) as g:
         tables = [Kst(g.db.read_entry(g.db.find(lang, 2, 'mission.kst')), 312)
                   for lang in range(3)]
+        for table in tables:
+            assert_kst_pool_interned(table)
         assert [len(t.rows) for t in tables] == [958, 958, 958]
         assert all(ident in tables[0].rows for ident in (562, 21313, 21314, 21315))
         clone_row = tables[0].rows[21313]
