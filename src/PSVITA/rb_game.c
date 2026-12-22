@@ -419,6 +419,35 @@ static const char *volume_name_start(const char *token)
     return NULL;
 }
 
+static bool volume_token_space(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static void parse_entry_point_names(const uint8_t *data, size_t size, RbEncounter *out)
+{
+    out->entry_point_count = 0;
+    out->entry_points_present = false;
+    if (!data || !size) return;
+    size_t i = 0;
+    while (i < size) {
+        while (i < size && volume_token_space(data[i])) ++i;
+        if (i >= size || data[i] == 0) break;
+        size_t start = i;
+        while (i < size && data[i] != 0 && !volume_token_space(data[i])) ++i;
+        size_t len = i - start;
+        if (!len || len >= RB_SPAWN_NAME || out->entry_point_count >= RB_SPAWN_POINTS) {
+            out->entry_point_count = 0;
+            memset(out->entry_points, 0, sizeof(out->entry_points));
+            return;
+        }
+        memcpy(out->entry_points[out->entry_point_count], data + start, len);
+        out->entry_points[out->entry_point_count][len] = 0;
+        ++out->entry_point_count;
+    }
+    out->entry_points_present = out->entry_point_count > 0;
+}
+
 static bool encounter_load_slot(RbGame *g, uint32_t slot, uint16_t mission_id, RbEncounter *out,
                                 char *error, size_t error_cap)
 {
@@ -501,6 +530,15 @@ static bool encounter_load_slot(RbGame *g, uint32_t slot, uint16_t mission_id, R
             out->bgm_present = true;
         }
         free(bdata);
+    }
+    RbEntry sve;
+    if (rb_res_find(&out->res, 0, 6, "StartVolumeName_str", &sve)) {
+        size_t ssz = 0;
+        uint8_t *sdata = rb_res_read_inline(&out->res, &sve, &ssz);
+        if (sdata) {
+            parse_entry_point_names(sdata, ssz, out);
+            free(sdata);
+        }
     }
     return true;
 }
@@ -2386,6 +2424,36 @@ static bool patch_group5_words(Buf *mod, const RbEncounter *enc, const char *nam
     return true;
 }
 
+static bool patch_group6_text(Buf *mod, const RbRes *res, const char *name,
+                              const uint8_t *data, size_t data_size,
+                              char *error, size_t error_cap)
+{
+    RbEntry entries[RB_LOCALES]; bool present[RB_LOCALES];
+    memset(entries, 0, sizeof(entries)); memset(present, 0, sizeof(present));
+    uint32_t tables = res->shared ? 1u : RB_LOCALES;
+    for (uint32_t l = 0; l < tables; ++l) {
+        if (rb_res_find(res, l, 6, name, &entries[l])) present[l] = true;
+    }
+    for (uint32_t l = 0; l < tables; ++l) {
+        if (!present[l]) {
+            if (res->shared || l == 0)
+                snprintf(error, error_cap, "%s missing from module", name);
+            else
+                snprintf(error, error_cap, "%s missing from locale %u", name, (unsigned)l);
+            return false;
+        }
+    }
+    if (!buf_pad(mod, 16)) { snprintf(error, error_cap, "Out of memory"); return false; }
+    uint32_t at = (uint32_t)mod->size;
+    if (!buf_append(mod, data, data_size)) {
+        snprintf(error, error_cap, "Out of memory"); return false;
+    }
+    for (uint32_t l = 0; l < tables; ++l)
+        rb_res_patch(mod->data, &entries[l], (12u << 28) | at,
+                     (uint32_t)data_size, 0);
+    return true;
+}
+
 typedef struct {
     char name[32];
     uint8_t *data;
@@ -3379,6 +3447,42 @@ static bool module_apply_edits(RbGame *g, RbEncounter *enc, Buf *mod, const RbEd
             }
         }
     }
+    if (ok) {
+        const RbEdit *spawn_edit = NULL;
+        for (unsigned mi = 0; mi < member_count; ++mi)
+            if (edits[members[mi]].spawn_dirty) spawn_edit = &edits[members[mi]];
+        if (spawn_edit) {
+            uint8_t payload[RB_SPAWN_POINTS * RB_SPAWN_NAME + RB_SPAWN_POINTS];
+            size_t plen = 0;
+            bool valid = true;
+            for (unsigned pi = 0; pi < RB_SPAWN_POINTS && valid; ++pi) {
+                const char *name = spawn_edit->spawn_points[pi];
+                size_t nl = strnlen(name, RB_SPAWN_NAME);
+                if (!nl || nl >= RB_SPAWN_NAME) {
+                    snprintf(error, error_cap, "Entry point %u is empty or too long", pi + 1);
+                    valid = false; break;
+                }
+                for (size_t ci = 0; ci < nl; ++ci) {
+                    unsigned char c = (unsigned char)name[ci];
+                    if (c <= 0x20 || c >= 0x7f) {
+                        snprintf(error, error_cap,
+                                 "Entry point %u contains whitespace or non-ASCII text", pi + 1);
+                        valid = false; break;
+                    }
+                }
+                if (!valid) break;
+                if (pi) payload[plen++] = ' ';
+                memcpy(payload + plen, name, nl);
+                plen += nl;
+            }
+            if (valid) {
+                payload[plen++] = 0;
+                if (!patch_group6_text(mod, &enc->res, "StartVolumeName_str",
+                                       payload, plen, error, error_cap)) ok = false;
+                else *changed = true;
+            } else ok = false;
+        }
+    }
     if (ok && pending_count) {
         if (!module_add_group2_entries(mod, &enc->res, pending, pending_count,
                                        error, error_cap)) ok = false;
@@ -4217,6 +4321,36 @@ bool rb_game_mission_enemy_icons(RbGame *g, uint16_t mission_id, uint8_t *count,
     return true;
 }
 
+bool rb_game_mission_player_count(RbGame *g, uint16_t mission_id, uint8_t *player_count,
+                                  char *error, size_t error_cap)
+{
+    if (!g || !player_count) return false;
+    RbEntry ke;
+    if (!rb_res_find(&g->db_res, 0, 2, "mission.kst", &ke)) {
+        snprintf(error, error_cap, "mission.kst missing"); return false;
+    }
+    size_t sz = 0;
+    uint8_t *raw = rb_res_read_inline(&g->db_res, &ke, &sz);
+    RbKst kst; const uint8_t *row = NULL;
+    if (!raw || !rb_kst_parse(raw, sz, &kst) || !rb_kst_row(&kst, mission_id, &row, NULL)) {
+        free(raw);
+        snprintf(error, error_cap, "Mission %u missing from mission.kst", mission_id);
+        return false;
+    }
+    uint32_t ptr = rd32g(row + 0x11c);
+    if (ptr + 2 > sz) {
+        free(raw);
+        snprintf(error, error_cap, "Mission %u has an invalid support roster pointer", mission_id);
+        return false;
+    }
+    uint16_t roster = rd16g(raw + ptr);
+    /* Stock solo missions have an empty +0x11c support roster; populated rows
+     * are the 4-player / support-NPC party form. */
+    *player_count = roster ? 4 : 1;
+    free(raw);
+    return true;
+}
+
 static int article_cmp(const void *a, const void *b)
 {
     const RbArticle *x = a, *y = b;
@@ -4825,7 +4959,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
     for (unsigned i = 0; i < edit_count; ++i) {
         if (edits[i].is_clone || edits[i].kst_dirty || edits[i].lsd_dirty ||
             edits[i].reward_dirty || edits[i].icon_dirty || edits[i].enemy_icon_dirty ||
-            edits[i].survival_dirty) kst_changed = true;
+            edits[i].survival_dirty || edits[i].player_count_dirty) kst_changed = true;
     }
     if (!kst_changed && !edit_count) {
         snprintf(message, message_cap, "No saved changes to build.");
@@ -5040,12 +5174,12 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
 
     /* Plan stock module edits grouped by their original god_game module slot. */
     for (unsigned ei = 0; ei < edit_count; ++ei) {
-        if (edits[ei].is_clone || !edits[ei].enemy_dirty) continue;
+        if (edits[ei].is_clone || (!edits[ei].enemy_dirty && !edits[ei].spawn_dirty)) continue;
         bool has_quest_del = false;
         for (unsigned q = 0; q < 256; ++q) if (edits[ei].deleted_quests[q]) has_quest_del = true;
         if (!edits[ei].override_count && !edits[ei].enemy_count &&
-            !edits[ei].class_op_count && !edits[ei].bgm_dirty && !has_quest_del &&
-            !(edits[ei].meta_dirty && edits[ei].enemy_dirty)) continue;
+            !edits[ei].class_op_count && !edits[ei].bgm_dirty && !edits[ei].spawn_dirty &&
+            !has_quest_del && !(edits[ei].meta_dirty && edits[ei].enemy_dirty)) continue;
         const uint8_t *row = NULL;
         if (!rb_kst_row(&docs[0], edits[ei].id, &row, NULL)) {
             snprintf(message, message_cap, "Mission %u missing from mission.kst", edits[ei].id);

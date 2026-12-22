@@ -60,6 +60,9 @@ typedef struct {
     bool bgm_present;
     uint32_t bgm[5];
     unsigned reserve_points;  /* 48 / Parameter_tbl[1]; 0 = no reserve pool */
+    bool entry_points_present;
+    unsigned entry_point_count;
+    char entry_points[RB_SPAWN_POINTS][RB_SPAWN_NAME]; /* group-6 StartVolumeName_str */
     /* Live quest_flow preview mapping. View IDs are the final compacted row
      * IDs shown in the UI and written on build; source IDs identify the
      * stock/synthetic row used by project overrides. */
@@ -118,6 +121,8 @@ bool rb_game_mission_icons(RbGame *game, uint16_t mission_id, uint16_t *count,
                            uint16_t icons[RB_MAX_ICONS], char *error, size_t error_cap);
 bool rb_game_mission_enemy_icons(RbGame *game, uint16_t mission_id, uint8_t *count,
                                  uint8_t icons[5], char *error, size_t error_cap);
+bool rb_game_mission_player_count(RbGame *game, uint16_t mission_id, uint8_t *player_count,
+                                  char *error, size_t error_cap);
 void rb_game_encounter_apply_scope(RbEncounter *enc, const RbEdit *edit,
                                    uint16_t donor_mission, uint16_t donor_class);
 

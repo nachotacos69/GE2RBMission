@@ -997,7 +997,54 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
             }
             for (int vi = 0; vi < 7; ++vi) {
                 uint32_t ptr;
-                if (ed && vi == 0 && ed->icon_dirty) {
+                if (ed && vi == 0 && ed->player_count_dirty) {
+                    if (ed->player_count != 1 && ed->player_count != 4) {
+                        snprintf(error, error_cap,
+                                 "Player count for mission %u must be 1 (solo) or 4 (party/NPC)",
+                                 (unsigned)id);
+                        free(b.data); goto fail;
+                    }
+                    const uint8_t *var_row = src_row;
+                    if (ed->is_clone && use_free_ref) var_row = ref_row;
+                    bool wrote = false;
+                    uint32_t new_at = (uint32_t)pool_off;
+                    if (ed->player_count == 4) {
+                        uint32_t old_ptr = rd32(var_row + 0x11c);
+                        if (old_ptr + 2 <= src->size) {
+                            uint16_t count = rd16(src->data + old_ptr);
+                            size_t block = 2 + (size_t)count * var_units[0];
+                            if (count > 0 && count <= 1024 && old_ptr + block <= src->size &&
+                                buf_append(&b, src->data + old_ptr, block)) {
+                                wrote = true;
+                            } else if (count > 0 && count <= 1024 && old_ptr + block <= src->size) {
+                                snprintf(error, error_cap, "Out of memory");
+                                free(b.data); goto fail;
+                            }
+                        }
+                    }
+                    if (!wrote) {
+                        if (ed->player_count == 4) {
+                            /* Standard 4-player/NPC support roster used by stock
+                             * missions with an optional party (class IDs 1..45, flag 0). */
+                            const unsigned roster = 45;
+                            if (!buf_u16(&b, (uint16_t)roster)) {
+                                snprintf(error, error_cap, "Out of memory");
+                                free(b.data); goto fail;
+                            }
+                            for (unsigned ii = 1; ii <= roster; ++ii) {
+                                uint8_t pair[2] = {(uint8_t)ii, 0};
+                                if (!buf_append(&b, pair, 2)) {
+                                    snprintf(error, error_cap, "Out of memory");
+                                    free(b.data); goto fail;
+                                }
+                            }
+                        } else if (!buf_u16(&b, 0)) {
+                            snprintf(error, error_cap, "Out of memory");
+                            free(b.data); goto fail;
+                        }
+                    }
+                    ptr = new_at;
+                } else if (ed && vi == 0 && ed->icon_dirty) {
                     unsigned ic = ed->icon_count > RB_MAX_ICONS ? RB_MAX_ICONS : ed->icon_count;
                     uint32_t new_at = (uint32_t)pool_off;
                     if (!buf_u16(&b, (uint16_t)ic)) { snprintf(error, error_cap, "Out of memory"); free(b.data); goto fail; }

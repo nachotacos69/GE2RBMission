@@ -27,7 +27,7 @@
 #include <unistd.h>
 #include <errno.h>
 
-#define BUILD_VERSION "00.23"
+#define BUILD_VERSION "00.24"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -103,8 +103,9 @@ static const char *const ge2rb_rank_names[4] = {
 };
 
 enum { ED_TITLE, ED_DESC, ED_FIELDNAME, ED_OBJECTIVE, ED_CONTEXT,
-       ED_TIME, ED_RANK, ED_FIELD, ED_ENEMIES, ED_SPAWNS, ED_LINKSUPPORT,
-       ED_REWARDS, ED_ICONS, ED_ENEMYDB, ED_AUDIO, ED_SURVIVAL, ED_COUNT };
+       ED_TIME, ED_RANK, ED_FIELD, ED_PLAYERCOUNT, ED_ENEMIES, ED_SPAWNS,
+       ED_ENTRYPOINTS, ED_LINKSUPPORT, ED_REWARDS, ED_ICONS, ED_ENEMYDB,
+       ED_AUDIO, ED_SURVIVAL, ED_COUNT };
 static unsigned editor_row;
 
 static uint32_t poll_pressed(void)
@@ -503,6 +504,54 @@ typedef struct {
     uint8_t enemy_icons[5];
 } RbEdit06;
 typedef char rb_edit06_size_check[(sizeof(RbEdit06) == 42768) ? 1 : -1];
+/* Format 07 added the survival chain root fields. Keep its exact layout for
+ * transparent migration to format 08's player-count and entry-point fields. */
+typedef struct {
+    uint16_t id;
+    uint16_t donor;
+    uint8_t is_clone;
+    uint8_t kst_dirty;
+    uint8_t meta_dirty;
+    uint8_t enemy_dirty;
+    uint16_t time;
+    uint8_t type, variant, rank, field;
+    uint8_t enemy_count;
+    uint8_t override_count;
+    uint8_t reserved[2];
+    char str[RB_LOCALES][RB_STR_FIELDS][RB_MAX_STR];
+    char enemy[RB_MAX_ENEMIES][RB_LOCALES][64];
+    RbOverride overrides[RB_MAX_OVERRIDES];
+    RbClassOp class_ops[RB_MAX_CLASS_OPS];
+    uint8_t class_op_count;
+    uint8_t bgm_dirty;
+    uint16_t bgm[5];
+    uint8_t deleted_quests[256];
+    uint8_t lsd_dirty;
+    uint8_t lsd_custom[2];
+    uint8_t lsd_pad;
+    uint16_t lsd_device[2];
+    RbLsdDevice lsd[2];
+    uint8_t reward_dirty;
+    uint8_t reward_pad[3];
+    uint16_t reward_id[32];
+    uint8_t reward_weight[32];
+    uint8_t reward_qty[32];
+    uint8_t reward_extra[32];
+    uint8_t icon_dirty;
+    uint8_t icon_count;
+    uint8_t icon_pad[2];
+    uint16_t icons[RB_MAX_ICONS];
+    uint8_t enemy_icon_dirty;
+    uint8_t enemy_icon_count;
+    uint8_t enemy_icon_pad[2];
+    uint8_t enemy_icons[5];
+    uint8_t survival_dirty;
+    uint8_t survival_count;
+    uint8_t survival_flag;
+    uint8_t survival_pad;
+    uint16_t survival_phases[7];
+} RbEdit07;
+typedef char rb_edit07_size_check[(sizeof(RbEdit07) == 42784) ? 1 : -1];
 
 static void migrate_old_overrides(RbEdit *dst, const RbOverrideOld *src, unsigned count)
 {
@@ -534,7 +583,7 @@ static bool save_project(void)
     size_t total = 16 + (size_t)edit_count * sizeof(RbEdit);
     uint8_t *buf = calloc(1, total);
     if (!buf) return false;
-    memcpy(buf, "GE2RBD07", 8);
+    memcpy(buf, "GE2RBD08", 8);
     buf[8] = 1;
     buf[12] = (uint8_t)edit_count; buf[13] = (uint8_t)(edit_count >> 8);
     buf[14] = (uint8_t)(edit_count >> 16); buf[15] = (uint8_t)(edit_count >> 24);
@@ -558,13 +607,15 @@ static bool parse_project_file(const char *path, bool *migrated)
     bool format05 = !memcmp(hdr, "GE2RBD05", 8);
     bool format06 = !memcmp(hdr, "GE2RBD06", 8);
     bool format07 = !memcmp(hdr, "GE2RBD07", 8);
-    if (!format02 && !format03 && !format04 && !format05 && !format06 && !format07) {
+    bool format08 = !memcmp(hdr, "GE2RBD08", 8);
+    if (!format02 && !format03 && !format04 && !format05 && !format06 && !format07 && !format08) {
         log_warn("Project %s: unknown format %.8s", path, (const char *)hdr);
         fclose(f); return false;
     }
     unsigned declared = hdr[12] | (unsigned)hdr[13] << 8 | (unsigned)hdr[14] << 16 | (unsigned)hdr[15] << 24;
     if (declared > RB_MAX_EDITS) { fclose(f); log_warn("Project %s: too many drafts (%u)", path, declared); return false; }
-    size_t rec = format07 ? sizeof(RbEdit) : format06 ? sizeof(RbEdit06) : format05 ? sizeof(RbEdit05) :
+    size_t rec = format08 ? sizeof(RbEdit) : format07 ? sizeof(RbEdit07) :
+                 format06 ? sizeof(RbEdit06) : format05 ? sizeof(RbEdit05) :
                  format04 ? sizeof(RbEdit04) : format03 ? sizeof(RbEdit03) : sizeof(RbEdit02);
     size_t available = sz > 16 ? (size_t)(sz - 16) / rec : 0;
     unsigned count = declared;
@@ -574,8 +625,52 @@ static bool parse_project_file(const char *path, bool *migrated)
     }
     if (count > RB_MAX_EDITS) count = RB_MAX_EDITS;
     if (!count && declared) { fclose(f); log_warn("Project %s: no complete drafts", path); return false; }
-    if (format07) {
+    if (format08) {
         if (count && fread(edits, sizeof(RbEdit), count, f) != count) { fclose(f); return false; }
+    } else if (format07) {
+        RbEdit07 *old = calloc(count ? count : 1, sizeof(*old));
+        if (!old) { fclose(f); return false; }
+        if (count && fread(old, sizeof(RbEdit07), count, f) != count) { free(old); fclose(f); return false; }
+        for (unsigned i = 0; i < count; ++i) {
+            memset(&edits[i], 0, sizeof(edits[i]));
+            edits[i].id = old[i].id; edits[i].donor = old[i].donor;
+            edits[i].is_clone = old[i].is_clone; edits[i].kst_dirty = old[i].kst_dirty;
+            edits[i].meta_dirty = old[i].meta_dirty; edits[i].enemy_dirty = old[i].enemy_dirty;
+            edits[i].time = old[i].time;
+            edits[i].type = old[i].type; edits[i].variant = old[i].variant;
+            edits[i].rank = old[i].rank; edits[i].field = old[i].field;
+            edits[i].enemy_count = old[i].enemy_count; edits[i].override_count = old[i].override_count;
+            memcpy(edits[i].reserved, old[i].reserved, sizeof(edits[i].reserved));
+            memcpy(edits[i].str, old[i].str, sizeof(edits[i].str));
+            memcpy(edits[i].enemy, old[i].enemy, sizeof(edits[i].enemy));
+            memcpy(edits[i].overrides, old[i].overrides, sizeof(edits[i].overrides));
+            edits[i].class_op_count = old[i].class_op_count <= RB_MAX_CLASS_OPS ? old[i].class_op_count : 0;
+            memcpy(edits[i].class_ops, old[i].class_ops, edits[i].class_op_count * sizeof(RbClassOp));
+            edits[i].bgm_dirty = old[i].bgm_dirty;
+            memcpy(edits[i].bgm, old[i].bgm, sizeof(edits[i].bgm));
+            memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
+            edits[i].lsd_dirty = old[i].lsd_dirty;
+            memcpy(edits[i].lsd_custom, old[i].lsd_custom, sizeof(edits[i].lsd_custom));
+            memcpy(edits[i].lsd_device, old[i].lsd_device, sizeof(edits[i].lsd_device));
+            memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
+            edits[i].reward_dirty = old[i].reward_dirty;
+            memcpy(edits[i].reward_id, old[i].reward_id, sizeof(edits[i].reward_id));
+            memcpy(edits[i].reward_weight, old[i].reward_weight, sizeof(edits[i].reward_weight));
+            memcpy(edits[i].reward_qty, old[i].reward_qty, sizeof(edits[i].reward_qty));
+            memcpy(edits[i].reward_extra, old[i].reward_extra, sizeof(edits[i].reward_extra));
+            edits[i].icon_dirty = old[i].icon_dirty;
+            edits[i].icon_count = old[i].icon_count;
+            memcpy(edits[i].icons, old[i].icons, sizeof(edits[i].icons));
+            edits[i].enemy_icon_dirty = old[i].enemy_icon_dirty;
+            edits[i].enemy_icon_count = old[i].enemy_icon_count;
+            memcpy(edits[i].enemy_icons, old[i].enemy_icons, sizeof(edits[i].enemy_icons));
+            edits[i].survival_dirty = old[i].survival_dirty;
+            edits[i].survival_count = old[i].survival_count;
+            edits[i].survival_flag = old[i].survival_flag;
+            memcpy(edits[i].survival_phases, old[i].survival_phases, sizeof(edits[i].survival_phases));
+        }
+        free(old);
+        log_write("Migrated %u drafts from project format 07 to 08", count);
     } else if (format06) {
         RbEdit06 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -615,7 +710,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].enemy_icons, old[i].enemy_icons, sizeof(edits[i].enemy_icons));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 06 to 07", count);
+        log_write("Migrated %u drafts from project format 06 to 08", count);
     } else if (format05) {
         RbEdit05 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -653,7 +748,7 @@ static bool parse_project_file(const char *path, bool *migrated)
              * is opened. */
         }
         free(old);
-        log_write("Migrated %u drafts from project format 05 to 07", count);
+        log_write("Migrated %u drafts from project format 05 to 08", count);
     } else if (format04) {
         RbEdit04 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -683,7 +778,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].lsd, old[i].lsd, sizeof(edits[i].lsd));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 04 to 07", count);
+        log_write("Migrated %u drafts from project format 04 to 08", count);
     } else if (format03) {
         RbEdit03 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -708,7 +803,7 @@ static bool parse_project_file(const char *path, bool *migrated)
             memcpy(edits[i].deleted_quests, old[i].deleted_quests, sizeof(edits[i].deleted_quests));
         }
         free(old);
-        log_write("Migrated %u drafts from project format 03 to 07", count);
+        log_write("Migrated %u drafts from project format 03 to 08", count);
     } else {
         RbEdit02 *old = calloc(count ? count : 1, sizeof(*old));
         if (!old) { fclose(f); return false; }
@@ -728,11 +823,11 @@ static bool parse_project_file(const char *path, bool *migrated)
             migrate_old_overrides(&edits[i], old[i].overrides, old[i].override_count);
         }
         free(old);
-        log_write("Migrated %u drafts from project format 02 to 07", count);
+        log_write("Migrated %u drafts from project format 02 to 08", count);
     }
     fclose(f);
     edit_count = count;
-    *migrated = !format07;
+    *migrated = !format08;
     log_write("Loaded project %s: %u draft(s)", path, count);
     return true;
 }
@@ -805,6 +900,29 @@ static void load_project(void)
             for (int jj = 0; jj < ii; ++jj)
                 if (edits[i].survival_phases[ii] && edits[i].survival_phases[ii] == edits[i].survival_phases[jj])
                     edits[i].survival_phases[ii] = 0;
+        }
+        edits[i].player_count_dirty = edits[i].player_count_dirty ? 1 : 0;
+        if (edits[i].player_count_dirty &&
+            edits[i].player_count != 1 && edits[i].player_count != 4) {
+            log_warn("Draft[%u] invalid player count %u; ignoring saved player-count mode",
+                     i, (unsigned)edits[i].player_count);
+            edits[i].player_count_dirty = 0;
+        }
+        if (!edits[i].player_count_dirty) edits[i].player_count = 0;
+        edits[i].spawn_dirty = edits[i].spawn_dirty ? 1 : 0;
+        for (int si = 0; si < RB_SPAWN_POINTS; ++si)
+            edits[i].spawn_points[si][RB_SPAWN_NAME - 1] = 0;
+        if (edits[i].spawn_dirty) {
+            bool valid = true;
+            for (int si = 0; si < RB_SPAWN_POINTS && valid; ++si) {
+                const char *sn = edits[i].spawn_points[si];
+                size_t nl = strnlen(sn, RB_SPAWN_NAME);
+                if (!nl || nl >= RB_SPAWN_NAME) { valid = false; break; }
+                for (size_t sj = 0; sj < nl; ++sj)
+                    if ((unsigned char)sn[sj] <= 0x20 || (unsigned char)sn[sj] >= 0x7f)
+                        { valid = false; break; }
+            }
+            if (!valid) log_warn("Draft[%u] has invalid saved StartVolumeName_str entry names", i);
         }
         for (int s = 0; s < 2; ++s) {
             edits[i].lsd_custom[s] = edits[i].lsd_custom[s] ? 1 : 0;
@@ -1017,8 +1135,10 @@ static const char *editor_field_label(unsigned row)
     case ED_TIME: return "Mission timer";
     case ED_RANK: return "Rank / difficulty";
     case ED_FIELD: return "Field ID";
+    case ED_PLAYERCOUNT: return "Player count (solo / 4-player NPC)";
     case ED_ENEMIES: return "Enemies / stats / localized names";
-    case ED_SPAWNS: return "Spawns (quest_flow.tr2)";
+    case ED_SPAWNS: return "Enemy spawns (quest_flow.tr2)";
+    case ED_ENTRYPOINTS: return "Player/NPC entry points (StartVolumeName)";
     case ED_LINKSUPPORT: return "Link Support Device (2 slots)";
     case ED_REWARDS: return "Mission rewards (32 slots)";
     case ED_ICONS: return "Expected enemy icons (Aragami cards)";
@@ -4367,6 +4487,90 @@ static void open_survival_screen(void)
     }
 }
 
+static bool entry_point_name_valid(const char *name)
+{
+    size_t n = strnlen(name, RB_SPAWN_NAME);
+    if (!n || n >= RB_SPAWN_NAME) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (c <= 0x20 || c >= 0x7f) return false;
+    }
+    return true;
+}
+
+static void open_entry_points_screen(void)
+{
+    char err[200] = "";
+    if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
+    RbEncounter *enc = calloc(1, sizeof(*enc));
+    if (!enc) { snprintf(status, sizeof(status), "Out of memory opening entry points."); return; }
+    if (!reload_encounter(enc, edit_module_mission(&working), &working, err, sizeof(err))) {
+        snprintf(status, sizeof(status), "%s", err);
+        free(enc); return;
+    }
+    if (!enc->entry_points_present || enc->entry_point_count != RB_SPAWN_POINTS) {
+        snprintf(status, sizeof(status),
+                 "StartVolumeName_str is missing or does not contain 8 entry names.");
+        rb_game_encounter_free(enc); free(enc); return;
+    }
+    if (!working.spawn_dirty) {
+        for (unsigned i = 0; i < RB_SPAWN_POINTS; ++i)
+            snprintf(working.spawn_points[i], RB_SPAWN_NAME, "%s", enc->entry_points[i]);
+    }
+    unsigned sel = 0;
+    for (;;) {
+        ui_begin();
+        ui_text_box(26, 12, 910, 30, 22, GOLD,
+                    "Player / NPC entry points — StartVolumeName_str");
+        ui_text_box(26, 42, 910, 20, 14, MUTED,
+                    "Module group-6 field geometry entries (8 space-separated names, mirrored to all 3 locales).");
+        for (unsigned i = 0; i < RB_SPAWN_POINTS; ++i) {
+            int y = 70 + (int)i * 44;
+            ui_fill(26, y, 908, 38, i == sel ? SELECTED : PANEL);
+            char label[40];
+            if (i < 4) snprintf(label, sizeof(label), "Slot %u  NPC %u", i + 1, i + 1);
+            else snprintf(label, sizeof(label), "Slot %u  Player %u", i + 1, i - 3);
+            ui_text_box(38, y + 7, 180, 24, 18, i == sel ? GOLD : ACCENT, label);
+            ui_text_box(230, y + 7, 690, 24, 19, TEXT, working.spawn_points[i]);
+        }
+        ui_text_box(26, 430, 910, 20, 15, GOLD,
+                    "Up/Down entry   Cross edit name   Circle back to editor (Start there saves draft)");
+        ui_text_box(26, 452, 910, 18, 13, TEXT,
+                    "Slots 1-4 = NPC spawn points, slots 5-8 = player spawn points.");
+        ui_text_box(26, 474, 910, 18, 13, MUTED,
+                    "Names must match entries in geometry_volume.gmvl (for example FIX_Event_Entry_0001).");
+        ui_text_box(26, 504, 910, 22, 14, TEXT, status);
+        ui_present();
+        uint32_t p = poll_pressed();
+        if (p & SCE_CTRL_UP) sel = (sel + RB_SPAWN_POINTS - 1) % RB_SPAWN_POINTS;
+        if (p & SCE_CTRL_DOWN) sel = (sel + 1) % RB_SPAWN_POINTS;
+        if (p & SCE_CTRL_CROSS) {
+            char buf[RB_SPAWN_NAME];
+            snprintf(buf, sizeof(buf), "%s", working.spawn_points[sel]);
+            char caption[96];
+            snprintf(caption, sizeof(caption), "Slot %u (%s %u) entry name",
+                     sel + 1, sel < 4 ? "NPC" : "Player", sel < 4 ? sel + 1 : sel - 3);
+            if (keyboard(caption, buf, sizeof(buf), false)) {
+                if (!entry_point_name_valid(buf)) {
+                    snprintf(status, sizeof(status),
+                             "Entry name must be 1..%u printable non-space characters.",
+                             RB_SPAWN_NAME - 1);
+                } else if (strcmp(buf, working.spawn_points[sel])) {
+                    snprintf(working.spawn_points[sel], RB_SPAWN_NAME, "%s", buf);
+                    working.spawn_dirty = 1;
+                    working.enemy_dirty = 1;
+                    working_dirty = true;
+                    snprintf(status, sizeof(status),
+                             "Entry slot %u set to %s.", sel + 1, buf);
+                }
+            }
+        }
+        if (p & SCE_CTRL_CIRCLE) break;
+    }
+    rb_game_encounter_free(enc);
+    free(enc);
+}
+
 static void open_icons_screen(void)
 {
     char err[200] = "";
@@ -4497,6 +4701,16 @@ static void open_editor(uint16_t id, bool clone_new)
         if (existing) { working = *existing; working_new = false; working_dirty = false; }
         else { init_edit_from_mission(&working, m, false, id); working_new = false; working_dirty = false; }
     }
+    if (!working.player_count_dirty) {
+        char pc_err[160] = "";
+        if (ensure_game(pc_err, sizeof(pc_err))) {
+            uint8_t pc = 0;
+            if (rb_game_mission_player_count(&game, edit_module_mission(&working), &pc,
+                                             pc_err, sizeof(pc_err)))
+                working.player_count = pc;
+        }
+    }
+    if (working.player_count != 1 && working.player_count != 4) working.player_count = 4;
     editor_row = 0;
     for (;;) {
         ui_begin();
@@ -4507,11 +4721,11 @@ static void open_editor(uint16_t id, bool clone_new)
                  (unsigned)working.field, working.time);
         ui_text_box(26, 44, 640, 22, 16, MUTED, sub);
         for (unsigned r = 0; r < ED_COUNT; ++r) {
-            int y = 56 + (int)r * 25;
-            ui_fill(24, y, 640, 23, r == editor_row ? SELECTED : PANEL);
+            int y = 62 + (int)r * 22;
+            ui_fill(24, y, 640, 21, r == editor_row ? SELECTED : PANEL);
             const char *rlabel = editor_field_label(r);
             if (r == ED_SURVIVAL) rlabel = editor_survival_label(&working);
-            ui_text_box(34, y + 2, 370, 20, 15, TEXT, rlabel);
+            ui_text_box(34, y + 1, 370, 20, 15, TEXT, rlabel);
             char value[180] = "";
             if (r <= ED_CONTEXT) {
                 const char *s = working.str[0][r];
@@ -4520,11 +4734,20 @@ static void open_editor(uint16_t id, bool clone_new)
             } else if (r == ED_TIME) snprintf(value, sizeof(value), "%u s", working.time);
             else if (r == ED_RANK) snprintf(value, sizeof(value), "%u", (unsigned)working.rank);
             else if (r == ED_FIELD) snprintf(value, sizeof(value), "%u  (%.20s)", working.field, edit_field_name(&working));
+            else if (r == ED_PLAYERCOUNT) {
+                snprintf(value, sizeof(value), "%s%s",
+                         working.player_count == 1 ? "1 - Solo (empty NPC roster)" : "4 - 4-player / NPC party",
+                         working.player_count_dirty ? " *" : "");
+            }
             else if (r == ED_ENEMIES) {
                 if (working.class_op_count) snprintf(value, sizeof(value), "%u class op(s) + stats", working.class_op_count);
                 else snprintf(value, sizeof(value), "%s", working.enemy_dirty ? "edited" : "Cross to inspect");
             }
             else if (r == ED_SPAWNS) snprintf(value, sizeof(value), "Cross to edit/delete quest_flow");
+            else if (r == ED_ENTRYPOINTS) {
+                snprintf(value, sizeof(value), "%s", working.spawn_dirty ? "edited (8 entry points)" :
+                         "Cross to edit StartVolumeName_str");
+            }
             else if (r == ED_LINKSUPPORT) {
                 if (working.lsd_dirty)
                     snprintf(value, sizeof(value), "D1 %s  D2 %s", working.lsd_custom[0] ? "custom" :
@@ -4583,6 +4806,13 @@ static void open_editor(uint16_t id, bool clone_new)
                 if (v < 1) v = 71;
                 if (v > 71) v = 1;
                 working.field = (uint8_t)v; working.meta_dirty = 1; working.enemy_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+            } else if (editor_row == ED_PLAYERCOUNT) {
+                working.player_count = working.player_count == 1 ? 4 : 1;
+                working.player_count_dirty = 1; working.kst_dirty = 1; working_dirty = true;
+                snprintf(status, sizeof(status), "%s",
+                         working.player_count == 1 ?
+                         "Player count set to Solo (KST support roster emptied)." :
+                         "Player count set to 4-player/NPC (roster enabled). Edit Field name if it still says Solo Mission.");
             }
         }
         if (p & SCE_CTRL_CROSS) {
@@ -4598,6 +4828,7 @@ static void open_editor(uint16_t id, bool clone_new)
                 }
             } else if (editor_row == ED_ENEMIES) open_enemy_screen();
             else if (editor_row == ED_SPAWNS) open_spawns_screen();
+            else if (editor_row == ED_ENTRYPOINTS) open_entry_points_screen();
             else if (editor_row == ED_LINKSUPPORT) open_lsd_screen();
             else if (editor_row == ED_REWARDS) open_rewards_screen();
             else if (editor_row == ED_ICONS) open_icons_screen();

@@ -118,9 +118,11 @@ the same mission ID share structural bytes up to offset `0x124`; localized
 variable pointers differ per locale. Observed string pointers (locale 0
 example):
 
-- `0x11c`: u16-counted array (likely associated enemy icon/ID list; verify
-  against EBOOT/missionorder code)
-- `0x124`: title string
+- `0x11c`: u16-counted array of 2-byte support-NPC pairs `(class_id, flag)`.
+  Stock solo missions (for example `20842`) have count 0; populated rows
+  enable the support-NPC / 4-player party path (standard stock roster is 45
+  `(1,0)..(45,0)` pairs). EBOOT `FUN_81044d5a` scans the array for flag-1
+  mandatory members up to three. `+0x124`: title string
 - `0x128`: description/briefing string
 - `0x12c`: field/location display string
 - `0x130`: objective/time/difficulty string
@@ -238,8 +240,10 @@ patch chain, blz4 exact roundtrip/MD5, 955-row 312-byte KST localization, and
 - `mission.kst` row `+0x1c..+0x5b` = 32 u16 reward article IDs,
   `+0x5c..+0x7b` = 32 u8 weights, `+0x7c..+0x9b` = 32 u8 quantities,
   `+0x9c..+0xbb` = 32 u8 extra bytes, and `+0xe8` = count of non-zero reward
-  IDs (matching the observed stock rows). `+0x11c` is a u16-counted array of
-  u16 enemy icon IDs; the editor exposes both fields.
+  IDs (matching the observed stock rows). The real expected-enemy card list is
+  `+0xf8` (count 1..5) and `+0xf9` (AvatarCard_Aragami frames 0..96); the
+  editor exposes both fields. `+0x11c` is instead the support-NPC roster used
+  for solo vs 4-player/NPC missions.
 - Field-specific module group-2 entries for a field change: `col.ml`,
   `NPC.fpth`, `geometry_volume.gmvl`, `Field_*.ixo`, `npc_hub.tr2`,
   `dig.tr2`; copying them from a stock module of the target field and

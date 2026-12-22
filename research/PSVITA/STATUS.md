@@ -747,3 +747,25 @@ Updated: 2026-12-21 (build 00.16 continuation session)
 - Verified against user project `/storage/emulated/0/GE2RB/logs/project.bin`
   (deleted flags 2..6 + 5 deleted classes): preview now reports 0 rows instead
   of 6. Host validation, format tests, and `make` publishing 00.23 pass.
+
+## 2026-12-22 editor build 00.24 — player count, entry points, US QWERTY keyboard
+
+- **Player count** in the mission editor edits `mission.kst` row `+0x11c`
+  support-NPC pairs. Solo writes an empty array; 4-player/NPC preserves a
+  populated stock roster or emits the standard 45-pair `(1,0)..(45,0)` roster
+  when the source row is empty (for example mission 20842, the stock
+  `Solo Mission`). Existing mission labels remain user-editable.
+- **Player/NPC entry points** reads and rewrites module group-6
+  `StartVolumeName_str` as eight space-separated geometry names, mirrored to
+  all three locale tables via the inline repack. Slots 1–4 are labelled NPC
+  entries and slots 5–8 player entries; clones can override them independently
+  from their donor.
+- **Keyboard** replaced the 10x4 grid with US QWERTY rows (numbers,
+  QWERTYUIOP, ASDFGHJKL, ZXCVBNM), a Symbols page, and matching touch and
+  D-pad navigation while preserving Shift/Caps/Delete/Clear/Space/New line/
+  Keep/Cancel behavior.
+- Project format bumped to `GE2RBD08` (format 07 layouts migrate to 08 on
+  load). Host regression covers KST roster mode switching, invalid counts,
+  group-6 entry parsing/rewriting on stock and clone modules, and invalid entry
+  names. Verified host build + `tests/host_validate.py`,
+  `tests/test_ge2rb_formats.py`, `make vita` publishing 00.24.

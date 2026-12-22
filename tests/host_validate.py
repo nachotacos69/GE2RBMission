@@ -235,6 +235,11 @@ def main(root):
             store, at, size = clone.extent(ve)
             assert ve.units == 2 and ve.expanded == 0
             assert store.read(at, size) == b'4\x00'
+        clone_entries = ' '.join(f'FIX_Event_Entry_{i:04d}' for i in range(31, 39)) + '\0'
+        for lang in range(3):
+            ce = next(e for e in clone.entries[lang][6] if e.label == 'StartVolumeName_str')
+            store, at, size = clone.extent(ce)
+            assert clone.store.read(at, size) == clone_entries.encode(), (lang, size)
         dlc = g.menu.child(next(e for e in g.menu.entries[0][4] if e.label == 'default_dlc.res'))
         for dl in range(3):
             ext = Tr2(dlc.read_entry(next(e for e in dlc.entries[dl][2] if e.label == 'mission_dlc_ext.tr2')), 'mission_dlc_ext')
@@ -295,8 +300,24 @@ def main(root):
             cvals = [clone.read_entry(e) for e in clone.entries[0][2] if e.label == label]
             assert dvals and dvals == cvals, label
         # Stock module class replacement/deletion, spawn deletion and BGM replacement.
+        # Mission 21128 was switched to Solo (empty KST +0x11c roster), while
+        # mission 20842 was switched to the standard 45-entry 4-player/NPC roster.
+        row21128 = tables[0].rows[21128]
+        p21128 = struct.unpack_from('<I', row21128, 0x11c)[0]
+        assert struct.unpack_from('<H', tables[0].data, p21128)[0] == 0
+        expected_roster = bytes(v for i in range(1, 46) for v in (i, 0))
+        for lang in range(3):
+            row20842 = tables[lang].rows[20842]
+            p20842 = struct.unpack_from('<I', row20842, 0x11c)[0]
+            assert struct.unpack_from('<H', tables[lang].data, p20842)[0] == 45
+            assert tables[lang].data[p20842 + 2:p20842 + 2 + 45 * 2] == expected_roster
         edited = g.mission_module(21128)
         assert_inline_tables(edited)
+        expected_entries = ' '.join(f'FIX_Event_Entry_{i:04d}' for i in range(11, 19)) + '\0'
+        for lang in range(3):
+            se = next(e for e in edited.entries[lang][6] if e.label == 'StartVolumeName_str')
+            store, at, size = edited.extent(se)
+            assert edited.store.read(at, size) == expected_entries.encode(), (lang, size)
         eb = read_table(edited, 0, 'en_base.tr2')
         assert eb.ids == (1, 2, 3, 4, 5, 6, 7, 8, 9)
         names = [eb.cell_by_id('en_base_name', i).rstrip(b'\0').decode() for i in eb.ids]

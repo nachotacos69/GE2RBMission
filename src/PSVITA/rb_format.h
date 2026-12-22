@@ -17,6 +17,8 @@
 #define RB_OVERRIDE_BYTES 128
 #define RB_TABLE_COUNT 13
 #define RB_MAX_CLASS_OPS 12
+#define RB_SPAWN_POINTS 8
+#define RB_SPAWN_NAME 40
 
 enum {
     RB_TAB_EN_BASE = 0, RB_TAB_EN_ATK, RB_TAB_EN_DEF, RB_TAB_EN_HIT_ATK,
@@ -110,6 +112,11 @@ typedef struct {
     uint8_t survival_flag;   /* root flag byte at +0x112 (1 for new chains) */
     uint8_t survival_pad;
     uint16_t survival_phases[7]; /* phase 2..N mission IDs in selection order */
+    uint8_t player_count_dirty; /* apply solo vs 4-player/NPC roster to KST +0x11c */
+    uint8_t player_count;       /* 1 = solo (empty roster), 4 = 4-player / NPC roster */
+    uint8_t spawn_dirty;        /* apply module group-6 StartVolumeName_str entries */
+    uint8_t spawn_pad;
+    char spawn_points[RB_SPAWN_POINTS][RB_SPAWN_NAME];
 } RbEdit;
 
 static inline const char *rb_edit_string(const RbEdit *e, int lang, int field)

@@ -47,7 +47,12 @@ int main(void)
         lsd_initial[0] != 10192 || lsd_initial[1] != 10190) {
         printf("lsd mission lookup mismatch %u %u\n", lsd_initial[0], lsd_initial[1]); return 1;
     }
-    RbEdit edits[6]; memset(edits, 0, sizeof(edits));
+    uint8_t player_mode = 0;
+    if (!rb_game_mission_player_count(&g, 20842, &player_mode, err, sizeof(err)) || player_mode != 1 ||
+        !rb_game_mission_player_count(&g, 562, &player_mode, err, sizeof(err)) || player_mode != 4) {
+        printf("mission player-count lookup mismatch\n"); return 1;
+    }
+    RbEdit edits[7]; memset(edits, 0, sizeof(edits));
     RbEdit *e = &edits[0];
     e->id = 562; e->is_clone = 0; e->kst_dirty = 1; e->meta_dirty = 1; e->time = 1801; e->type = 0; e->variant = 4; e->rank = 1; e->field = 13;
     copy_mission_strings(k, 562, e);
@@ -106,12 +111,19 @@ int main(void)
     c->icons[0] = 101; c->icons[1] = 202; c->icons[2] = 0x0304;
     c->enemy_icon_dirty = 1; c->enemy_icon_count = 2;
     c->enemy_icons[0] = 12; c->enemy_icons[1] = 34;
+    c->spawn_dirty = 1;
+    for (unsigned i = 0; i < RB_SPAWN_POINTS; ++i)
+        snprintf(c->spawn_points[i], RB_SPAWN_NAME, "FIX_Event_Entry_%04u", 31u + i);
     rb_game_enemies_free(&en);
 
     /* Cross-module class replacement/deletion, explicit spawn deletion and BGM replacement. */
     RbEdit *f = &edits[2];
-    f->id = 21128; f->kst_dirty = 0; f->enemy_dirty = 1;
+    f->id = 21128; f->kst_dirty = 1; f->enemy_dirty = 1;
     f->time = 1801; f->type = 1; f->variant = 4; f->rank = 15; f->field = 4;
+    f->player_count_dirty = 1; f->player_count = 1;
+    f->spawn_dirty = 1;
+    for (unsigned i = 0; i < RB_SPAWN_POINTS; ++i)
+        snprintf(f->spawn_points[i], RB_SPAWN_NAME, "FIX_Event_Entry_%04u", 11u + i);
     copy_mission_strings(k, 21128, f);
     f->class_op_count = 3;
     f->class_ops[0] = (RbClassOp){1, 6, 562, 3};
@@ -139,8 +151,11 @@ int main(void)
         printf("preview load fail: %s\n", err); free(pv); return 1;
     }
     rb_game_encounter_apply_view(pv, &pv_edit);
-    if (!pv->volume_count || strcmp(pv->volumes[0], "FIX_Enemy_Entry_0001") || pv->reserve_points != 0) {
-        printf("volume/reserve parse mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
+    if (!pv->volume_count || strcmp(pv->volumes[0], "FIX_Enemy_Entry_0001") || pv->reserve_points != 0 ||
+        !pv->entry_points_present || pv->entry_point_count != RB_SPAWN_POINTS ||
+        strcmp(pv->entry_points[0], "FIX_Event_Entry_0001") ||
+        strcmp(pv->entry_points[7], "FIX_Event_Entry_0004")) {
+        printf("volume/reserve/entry-point parse mismatch\n"); rb_game_encounter_free(pv); free(pv); return 1;
     }
     if (!pv->tab[RB_TAB_EN_BASE].present || !pv->tab[RB_TAB_QUEST_FLOW].present ||
         pv->tab[RB_TAB_EN_BASE].tr2.count != 2 || pv->tab[RB_TAB_QUEST_FLOW].tr2.count != 3 ||
@@ -260,8 +275,16 @@ int main(void)
     tw->bgm_dirty = 1;
     tw->bgm[0] = 209; tw->bgm[1] = 36; tw->bgm[2] = 264; tw->bgm[3] = 38; tw->bgm[4] = 39;
 
+    /* Mission 20842 is the stock SOLO Mission (empty KST +0x11c roster).
+     * Switching it to 4-player/NPC must write the standard 45-pair roster. */
+    RbEdit *pc4 = &edits[6];
+    pc4->id = 20842; pc4->kst_dirty = 1;
+    pc4->time = 2400; pc4->type = 1; pc4->variant = 4; pc4->rank = 15; pc4->field = 71;
+    pc4->player_count_dirty = 1; pc4->player_count = 4;
+    copy_mission_strings(k, 20842, pc4);
+
     char msg[256] = "";
-    bool ok = rb_game_build(&g, edits, 6, msg, sizeof(msg));
+    bool ok = rb_game_build(&g, edits, 7, msg, sizeof(msg));
     printf("build %d: %s\n", ok, msg);
     if (ok) {
         char badmsg[256] = "";
@@ -293,6 +316,20 @@ int main(void)
             if (ok && rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
                 printf("over-limit spawn count unexpectedly built\n"); ok = false;
             } else if (ok) printf("rejected over-limit count: %s\n", badmsg);
+
+            *bad = *pc4;
+            bad->player_count = 2;
+            badmsg[0] = 0;
+            if (ok && rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
+                printf("invalid player count unexpectedly built\n"); ok = false;
+            } else if (ok) printf("rejected invalid player count: %s\n", badmsg);
+
+            *bad = *f;
+            snprintf(bad->spawn_points[0], RB_SPAWN_NAME, "BAD ENTRY");
+            badmsg[0] = 0;
+            if (ok && rb_game_build(&g, bad, 1, badmsg, sizeof(badmsg))) {
+                printf("whitespace entry point unexpectedly built\n"); ok = false;
+            } else if (ok) printf("rejected entry point name: %s\n", badmsg);
         }
         free(bad);
     }
