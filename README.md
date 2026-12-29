@@ -1,4 +1,4 @@
-# GOD EATER 2 RAGE BURST Mission Editor (PCSE00789 01.01, PS Vita)
+# GOD EATER 2 RAGE BURST Mission Cloner/Editor (PCSE00789 01.01, PS Vita)
 
 Build `00.25` is a standalone PS Vita homebrew editor for the North American
 **GOD EATER 2 RAGE BURST** release (`PCSE00789`, APP_VER `01.01`). It uses the
