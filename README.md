@@ -3,7 +3,7 @@
 A standalone PS Vita homebrew editor for **PCSE00789, APP_VER 01.01**
 (North America), with English, French and Spanish mission data.
 
-**Latest released build: 00.25.** This checkout builds the **00.26 test candidate**
+**Latest released build: 00.26.** This checkout builds the **00.26 test candidate**
 with menu and safety fixes. See [changelog.md](changelog.md) for release history.
 
 > **00.26 menu change:** **Custom Missions** is a seventh top-level entry below
