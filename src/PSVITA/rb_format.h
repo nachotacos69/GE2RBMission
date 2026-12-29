@@ -180,6 +180,8 @@ typedef struct {
 
 bool rb_kst_parse(uint8_t *data, size_t size, RbKst *out);
 bool rb_kst_row(const RbKst *kst, uint16_t id, const uint8_t **row, uint32_t *rank);
+/* Editor signature, including hidden Survival phases; shared by KST/TR2 cleanup. */
+bool rb_kst_row_is_custom_clone(const RbKst *kst, uint16_t id);
 const char *rb_kst_text(const RbKst *kst, uint16_t id, uint32_t field_off,
                         char *scratch, size_t scratch_size);
 uint16_t rb_kst_free_reference_id(const RbKst *kst, uint16_t donor_id);

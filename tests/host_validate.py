@@ -305,8 +305,11 @@ def main(root):
 
             label_entry = g.game.find(lang, 2, 'data-GameData-game-db-source_code_text-Tr2-source_code_text.tr2')
             label_table = Tr2(g.game.read_entry(label_entry))
-            raw = label_table.cell_by_id('source_code_text', 1096)
-            assert raw.decode('utf-16le').rstrip('\0') == 'Custom Missions'
+            # Main-menu label is now in the executable UI shim. Do not relabel
+            # Extras or delete the real stock Defense Unit localization.
+            with GameTree() as stock:
+                stock_entry = stock.game.find(lang, 2, label_entry.label)
+                assert g.game.read_entry(label_entry) == stock.game.read_entry(stock_entry)
 
         for label in ('NPC.fpth', 'npc_ai_seq.nas', 'col.ml', 'geometry_volume.gmvl'):
             dvals = [donor.read_entry(e) for e in donor.entries[0][2] if e.label == label]
@@ -443,7 +446,7 @@ def main(root):
                                       signed=(c != 'lsd_probability')) for c in lt.columns]
                 assert got == expected, (ident, got)
 
-    print('host build validation passed: independent custom module, Custom category label, class/spawn/BGM/LSD edits, field assets preserved')
+    print('host build validation passed: independent custom module, stock menu labels preserved, class/spawn/BGM/LSD edits, field assets preserved')
 
 
 if __name__ == '__main__':

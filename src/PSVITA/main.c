@@ -27,8 +27,9 @@
 #include <strings.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
 
-#define BUILD_VERSION "00.25"
+#define BUILD_VERSION "00.26"
 #ifdef __vita__
 unsigned int _newlib_heap_size_user = 192 * 1024 * 1024;
 /* Several parser structs are large; keep generous main-thread stack headroom
@@ -564,8 +565,15 @@ static void migrate_old_overrides(RbEdit *dst, const RbOverrideOld *src, unsigne
     }
 }
 static bool project_primary_valid;
+/* False until a complete project was loaded, or no project/backup exists.
+ * Failed initialization/recovery must never authorize replacing saved work. */
+static bool project_writable;
 static bool save_project(void)
 {
+    if (!project_writable) {
+        snprintf(status, sizeof(status), "Project recovery required; saved files kept. See log.");
+        return false;
+    }
     size_t total = 0;
     uint8_t *buf = rb_project_pack(edits, edit_count, sizeof(RbEdit), &total);
     if (!buf) {
@@ -634,8 +642,9 @@ static bool parse_project_file(const char *path, bool *migrated)
     size_t available = sz > 16 ? (size_t)(sz - 16) / rec : 0;
     unsigned count = declared;
     if (available < count) {
-        log_warn("Project %s: expected %u records, only %u complete; recovering", path, declared, (unsigned)available);
-        count = (unsigned)available;
+        log_warn("Project %s: expected %u records, only %u complete; trying backup", path, declared, (unsigned)available);
+        fclose(f);
+        return false;
     }
     if (count > RB_MAX_EDITS) count = RB_MAX_EDITS;
     if (!count && declared) { fclose(f); log_warn("Project %s: no complete drafts", path); return false; }
@@ -847,12 +856,16 @@ static bool parse_project_file(const char *path, bool *migrated)
 }
 static void load_project(void)
 {
+    project_writable = false;
+    project_primary_valid = false;
     bool migrated = false;
     const char *candidates[] = {
         DATA_DIR "/project.bin", DATA_DIR "/project.bin.prev", DATA_DIR "/project.bin.first"
     };
-    bool loaded = false;
+    bool loaded = false, existing = false;
     for (unsigned i = 0; i < 3 && !loaded; ++i) {
+        struct stat st;
+        if (!stat(candidates[i], &st) || errno != ENOENT) existing = true;
         bool m = false;
         if (parse_project_file(candidates[i], &m)) {
             loaded = true; migrated = m;
@@ -860,7 +873,13 @@ static void load_project(void)
             if (i) log_warn("Recovered drafts from backup %s", candidates[i]);
         }
     }
-    if (!loaded) return;
+    if (!loaded) {
+        edit_count = 0;
+        project_writable = !existing;
+        if (existing) snprintf(status, sizeof(status), "Cannot recover project; saved files kept. See log.");
+        return;
+    }
+    project_writable = true;
     for (unsigned i = 0; i < edit_count; ++i) {
         edits[i].str[0][0][RB_MAX_STR - 1] = 0;
         if (edits[i].is_clone) {
@@ -4676,13 +4695,23 @@ static void open_icons_screen(void)
 static bool save_working_to_drafts(void)
 {
     RbEdit *slot = find_edit(working.id);
+    RbEdit *previous = NULL;
+    unsigned old_count = edit_count;
     if (!slot) {
         if (edit_count >= RB_MAX_EDITS) { snprintf(status, sizeof(status), "Draft limit reached."); return false; }
         slot = edits + edit_count++;
+    } else {
+        previous = malloc(sizeof(*previous));
+        if (!previous) { snprintf(status, sizeof(status), "Cannot stage draft save; existing draft kept."); return false; }
+        *previous = *slot;
     }
     *slot = working;
     bool saved = save_project();
-    rebuild_visible();
+    if (!saved) {
+        if (previous) *slot = *previous;
+        edit_count = old_count;
+    } else rebuild_visible();
+    free(previous);
     return saved;
 }
 
@@ -4932,9 +4961,9 @@ static void draw_browser(void)
     const OrderDef *def = &order_defs[order_sel];
     ui_begin();
     char rl[48], head[220];
-    rank_label(order_sel, rank_sel + 1, rl, sizeof(rl));
+    const char *rank = rank_label(order_sel, rank_sel + 1, rl, sizeof(rl));
     snprintf(head, sizeof(head), "%s  >  %s   %u missions   Drafts: %u   [%s]",
-             def->name, rl, visible_count, edit_count,
+             def->name, rank, visible_count, edit_count,
              def->custom ? "CUSTOM" : variant_names[variant_filter[order_sel]]);
     ui_text_box(26, 10, 910, 30, 22, GOLD, head);
     ui_text_box(26, 42, 910, 20, 15, MUTED,
@@ -5059,35 +5088,33 @@ static bool copy_override_file(const char *src, const char *dst)
 {
     FILE *in = fopen(src, "rb");
     if (!in) return false;
-    uint8_t buf[4096];
-    FILE *out = fopen(dst, "wb");
-    if (!out) { fclose(in); return false; }
-    bool ok = true;
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
-    }
-    if (ferror(in)) ok = false;
-    if (fclose(out) != 0) ok = false;
-    fclose(in);
-    if (!ok) remove(dst);
+    bool ok = !fseek(in, 0, SEEK_END);
+    long size = ok ? ftell(in) : -1;
+    /* Bundled missionorder is small. Bound allocations before staging. */
+    uint8_t *data = size > 0 && size <= 4 * 1024 * 1024 ? malloc((size_t)size) : NULL;
+    rewind(in);
+    ok = data && fread(data, 1, (size_t)size, in) == (size_t)size;
+    if (fclose(in)) ok = false;
+    if (ok) ok = storage_write(dst, data, (size_t)size);
+    free(data);
     return ok;
 }
-static void install_executable_patches(void)
+static bool install_executable_patches(void)
 {
     const char *src = DATA_DIR "/missionorder.self";
     FILE *probe = fopen(src, "rb");
-    if (!probe) return; /* optional: only present when packaged */
+    if (!probe) return true; /* optional: only present when packaged */
     fclose(probe);
     sceIoMkdir("ux0:rePatch", 0777);
     sceIoMkdir("ux0:rePatch/PCSE00789", 0777);
     sceIoMkdir("ux0:rePatch/PCSE00789/bin", 0777);
-    bool ok = copy_override_file(src, "ux0:rePatch/PCSE00789/bin/missionorder.self");
-    if (ok) {
-        copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/self_auth.bin");
-        copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/bin/self_auth.bin");
-    }
+    /* Authority first, executable last. Each file is staged and verified;
+     * resource and executable publication are NOT one cross-file transaction. */
+    bool ok = copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/self_auth.bin") &&
+              copy_override_file(DATA_DIR "/self_auth.bin", "ux0:rePatch/PCSE00789/bin/self_auth.bin") &&
+              copy_override_file(src, "ux0:rePatch/PCSE00789/bin/missionorder.self");
     log_write("Executable override install %s", ok ? "OK" : "FAILED");
+    return ok;
 }
 typedef struct {
     volatile int done;
@@ -5151,7 +5178,8 @@ static int build_thread_entry(SceSize args, void *argp)
 
 static void do_build(void)
 {
-    if (!edit_count) { snprintf(status, sizeof(status), "No saved drafts to build. Edit a mission and press Start."); return; }
+    if (!project_writable) { snprintf(status, sizeof(status), "Project recovery required before building; existing output kept."); return; }
+    if (!edit_count && !confirm_yesno("No drafts remain. Restore stock patch.rdp and system_update.res in rePatch?")) return;
     char err[220] = "";
     if (!ensure_game(err, sizeof(err))) { snprintf(status, sizeof(status), "%s", err); return; }
     /* The worker thread must never repaint the loading overlay; the main
@@ -5205,7 +5233,10 @@ static void do_build(void)
     }
     rb_game_set_load_progress(loading_overlay_cb, NULL);
     enemy_db_set_progress(loading_overlay_cb, NULL);
-    if (ok) install_executable_patches();
+    if (ok && edit_count && !install_executable_patches()) {
+        ok = false;
+        snprintf(build_job.message, sizeof(build_job.message), "Resources built, but executable override installation failed. See log; retry Build.");
+    }
     unsigned elapsed = (unsigned)((build_job.end_us > build_job.start_us ?
                                    build_job.end_us - build_job.start_us : 0) / 1000000ull);
     snprintf(status, sizeof(status), "%s", build_job.message);
@@ -5224,7 +5255,7 @@ static void do_build(void)
         ui_text_box(70, 284, 820, 30, 19, MUTED, info);
         ui_text_box(70, 338, 820, 56, 17, MUTED,
                     ok ? "Patched resources are in ux0:rePatch/PCSE00789. Restart the game to load them."
-                       : "Previous rePatch outputs were preserved. Fix the issue and build again.");
+                       : "See the log and any rePatch .prev backups before retrying. Do not launch incomplete output.");
         ui_text_box(70, 452, 820, 28, 18, GOLD, "Cross / Circle: return to editor");
         ui_present();
         uint32_t p = poll_pressed();
@@ -5233,19 +5264,32 @@ static void do_build(void)
     }
 }
 
-static void delete_clone_draft(uint16_t id)
+static bool remove_clone_draft(uint16_t id)
 {
     RbEdit *e = find_edit(id);
-    if (!e || !e->is_clone) return;
-    char msg[180];
-    snprintf(msg, sizeof(msg), "Delete custom draft %u? Its project entry will be removed.", id);
-    if (!confirm_yesno(msg)) return;
+    if (!e || !e->is_clone) return false;
+    RbEdit *previous = malloc(sizeof(*previous));
+    if (!previous) { snprintf(status, sizeof(status), "Cannot stage deletion; draft kept."); return false; }
+    *previous = *e;
     unsigned idx = (unsigned)(e - edits);
-    for (unsigned i = idx; i + 1 < edit_count; ++i) edits[i] = edits[i + 1];
-    if (edit_count) --edit_count;
+    memmove(edits + idx, edits + idx + 1, (edit_count - idx - 1) * sizeof(*edits));
+    --edit_count;
     bool saved = save_project();
-    rebuild_visible();
-    if (saved) snprintf(status, sizeof(status), "Deleted custom draft %u.", id);
+    if (!saved) {
+        memmove(edits + idx + 1, edits + idx, (edit_count - idx) * sizeof(*edits));
+        edits[idx] = *previous;
+        ++edit_count;
+    } else rebuild_visible();
+    free(previous);
+    return saved;
+}
+static void delete_clone_draft(uint16_t id)
+{
+    char msg[180];
+    snprintf(msg, sizeof(msg), "Delete custom draft %u? Build afterward to update rePatch.", id);
+    if (!confirm_yesno(msg)) return;
+    if (remove_clone_draft(id))
+        snprintf(status, sizeof(status), "Deleted custom draft %u. Build to update deployed missions.", id);
 }
 int main(void)
 {
@@ -5336,7 +5380,8 @@ int main(void)
         }
     }
     audio_end();
-    save_project();
+    /* Saves are explicit transactions (including successful migrations).
+     * Shutdown must not overwrite a project skipped during initialization. */
     rb_game_close(&game);
     rc_close(&catalog);
     ui_shutdown();

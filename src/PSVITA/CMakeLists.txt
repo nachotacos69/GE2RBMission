@@ -12,7 +12,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "GE2RB Mission Editor")
 set(VITA_TITLEID "G2RB00001")
-set(VITA_VERSION "00.25")
+set(VITA_VERSION "00.26")
 set(GE2RB_VITA_PACKAGE_DIR "/storage/emulated/0/GEB_TOOLS/GE2RBMission" CACHE PATH "Output directory")
 set(GE2RB_INPUT_ROOT "/storage/emulated/0/Vita3K/ux0/app/PCSE00789" CACHE PATH "Read-only PCSE00789 tree")
 get_filename_component(GE2RB_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -66,7 +66,23 @@ add_custom_target(ge2rb_vita-package ALL
           "${CMAKE_BINARY_DIR}/data/icons.vdb"
           "${GE2RB_VITA_PACKAGE_DIR}/data/"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/../../README.md"
-          "${GE2RB_VITA_PACKAGE_DIR}/README.md"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../changelog.md"
+          "${GE2RB_VITA_PACKAGE_DIR}/"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${GE2RB_VITA_PACKAGE_DIR}/docs/images"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/images/gameplay-01.png"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/images/gameplay-02.png"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/images/gameplay-03.png"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/images/gameplay-04.png"
+          "${GE2RB_VITA_PACKAGE_DIR}/docs/images/"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${GE2RB_VITA_PACKAGE_DIR}/research/PSVITA"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../research/PSVITA/README.md"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../research/PSVITA/PATCHES.md"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../research/PSVITA/STATUS.md"
+          "${GE2RB_VITA_PACKAGE_DIR}/research/PSVITA/"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/../../AGENT.md"
+          "${GE2RB_VITA_PACKAGE_DIR}/AGENT.md"
   DEPENDS ${VITA_VPK_TARGET} ge2rb_vita-data
   VERBATIM
 )

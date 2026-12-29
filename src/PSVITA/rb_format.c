@@ -612,15 +612,18 @@ static const RbEdit *find_edit(const RbEdit *edits, unsigned count, uint16_t id)
 static const uint16_t var_offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134};
 static const uint32_t var_units[7] = {2, 2, 1, 1, 1, 1, 1};
 
-/* Editor-built custom missions use type 2 / variant 4 / category 7 and live
- * in the 30000..max_id clone range.  Stock rows that share that range have
- * categories 1..5, so this signature lets a rebuild discard stale custom
- * rows left in an active input tree from an earlier build. */
-static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
+/* Editor-built custom missions use type 2 / variant 4 / category 7. Linked
+ * Survival phases use category 249 (256 - 7), flag 1 and no further phases.
+ * Stock category-249 phases use type 3, so retain the type/variant guard.
+ * Match signatures rather than ID ranges to also discard legacy clone IDs
+ * left in an active input tree by an earlier build. */
+bool rb_kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
 {
     const uint8_t *row = NULL;
-    if (id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
-    return row[4] == 2 && row[5] == 4 && rd16(row + 0xf0) == 7;
+    if (!kst || kst->stride != 312 || id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
+    if (row[4] != 2 || row[5] != 4) return false;
+    uint16_t category = rd16(row + 0xf0);
+    return category == 7 || (category == 249 && row[0x112] == 1 && rd16(row + 0x110) == 0);
 }
 /* PCSE00789 stores a story-mission version and a free-mission version for
  * many missions in the same module slot (for example 560/20560 and
@@ -674,7 +677,7 @@ bool rb_kst_build(const RbKst orig[RB_LOCALES], const RbEdit *edits, unsigned ed
     uint16_t raw_ids[1024], ids[1024];
     int raw_n = collect_ids(&orig[0], raw_ids, 1024), n = 0;
     for (int i = 0; i < raw_n; ++i)
-        if (!kst_row_is_custom_clone(&orig[0], raw_ids[i])) ids[n++] = raw_ids[i];
+        if (!rb_kst_row_is_custom_clone(&orig[0], raw_ids[i])) ids[n++] = raw_ids[i];
     if (n <= 0) { snprintf(error, error_cap, "Empty stock mission KST"); return false; }
     /* Mission Order's sort key (+0xe2) and the save-data clear flag (+0x16)
      * are unique per mission.  New clones are placed after the last stock

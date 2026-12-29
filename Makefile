@@ -23,6 +23,7 @@ vita:
 patches:
 	VITASDK="$(VITASDK)" python3 -B tools/build_ge2rb_patches.py \
 	  --input-root "$(FAGDEC_ROOT)" --output "$(OUTPUT_DIR)/patches/PCSE00789/01.01"
+	mkdir -p "$(OUTPUT_DIR)/data"
 	cp "$(OUTPUT_DIR)/patches/PCSE00789/01.01/fself/bin/missionorder.self" "$(OUTPUT_DIR)/data/missionorder.self"
 	cp "$(OUTPUT_DIR)/patches/PCSE00789/01.01/fself/self_auth.bin" "$(OUTPUT_DIR)/data/self_auth.bin"
 

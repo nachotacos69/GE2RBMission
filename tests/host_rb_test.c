@@ -1,5 +1,6 @@
 #include "rb_game.h"
 #include "rb_format.h"
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,12 +14,113 @@ static void copy_mission_strings(const RbKst docs[RB_LOCALES], uint16_t id, RbEd
             snprintf(e->str[l][f], rb_string_caps[f], "%s", s);
         }
 }
+
+static uint16_t test_rd16(const uint8_t *p) { return (uint16_t)(p[0] | (uint16_t)p[1] << 8); }
+static uint32_t test_rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void assert_stock_rows(const RbKst stock[RB_LOCALES], const RbKst built[RB_LOCALES])
+{
+    const uint16_t offsets[7] = {0x11c, 0x120, 0x124, 0x128, 0x12c, 0x130, 0x134};
+    for (int l = 0; l < RB_LOCALES; ++l)
+        for (uint32_t i = 0; i < stock[l].count; ++i) {
+            const uint8_t *before = stock[l].data + stock[l].rows_off + (size_t)i * 312;
+            const uint8_t *after = NULL;
+            assert(rb_kst_row(&built[l], test_rd16(before), &after, NULL));
+            assert(!rb_kst_row_is_custom_clone(&built[l], test_rd16(before)));
+            assert(!memcmp(before, after, 0x11c));
+            for (unsigned v = 0; v < 7; ++v) {
+                const uint8_t *a = stock[l].data + test_rd32(before + offsets[v]);
+                const uint8_t *b = built[l].data + test_rd32(after + offsets[v]);
+                size_t size = 2 + (size_t)test_rd16(a) * (v < 2 ? 2 : 1);
+                assert(!memcmp(a, b, size));
+            }
+        }
+}
+
+static void test_clone_survival_rebuild(const RbKst stock[RB_LOCALES])
+{
+    RbEdit *chain = calloc(8, sizeof(*chain));
+    uint16_t refs[8];
+    assert(chain);
+    for (unsigned i = 0; i < 8; ++i) {
+        chain[i].id = (uint16_t)(21313 + i); chain[i].donor = 21312;
+        chain[i].is_clone = chain[i].kst_dirty = chain[i].meta_dirty = 1;
+        chain[i].time = 2400; chain[i].type = 2; chain[i].variant = 4;
+        chain[i].rank = 15; chain[i].field = 9;
+        refs[i] = (uint16_t)(722 + i);
+        copy_mission_strings(stock, 21312, &chain[i]);
+    }
+    chain[0].survival_dirty = chain[0].survival_flag = 1;
+    chain[0].survival_count = 7;
+    for (unsigned i = 0; i < 7; ++i) chain[0].survival_phases[i] = chain[i + 1].id;
+
+    uint8_t *current[RB_LOCALES] = {0}; size_t sizes[RB_LOCALES] = {0};
+    RbKst docs[RB_LOCALES];
+    memcpy(docs, stock, sizeof(docs));
+    /* Build, rebuild twice, delete a phase, unlink, then remove every clone.
+     * Each source after the first pass is the previous generated KST. */
+    for (unsigned pass = 0; pass < 6; ++pass) {
+        unsigned count = pass == 5 ? 0 : pass >= 3 ? 7 : 8;
+        if (pass == 3) chain[0].survival_count = 6;
+        if (pass == 4) chain[0].survival_count = 0;
+        uint8_t *next[RB_LOCALES] = {0}; size_t next_sizes[RB_LOCALES] = {0};
+        char error[200] = "";
+        if (!rb_kst_build(docs, chain, count, refs, NULL, next, next_sizes, error, sizeof(error))) {
+            fprintf(stderr, "Clone Survival rebuild pass %u failed: %s\n", pass, error);
+            exit(1);
+        }
+        for (int l = 0; l < RB_LOCALES; ++l) {
+            if (pass == 1 || pass == 2) {
+                assert(sizes[l] == next_sizes[l]);
+                assert(!memcmp(current[l], next[l], sizes[l]));
+            }
+            assert(rb_kst_parse(next[l], next_sizes[l], &docs[l]));
+            assert(docs[l].count == stock[l].count + count);
+            for (unsigned i = 0; i < count; ++i) {
+                const uint8_t *row = NULL;
+                assert(rb_kst_row(&docs[l], chain[i].id, &row, NULL));
+                assert(rb_kst_row_is_custom_clone(&docs[l], chain[i].id));
+                assert(row[4] == 2 && row[5] == 4);
+                assert(test_rd16(row + 0xf0) == (i && pass < 4 ? 249 : 7));
+                assert(row[0x112] == (pass < 4 ? 1 : 0));
+                assert(test_rd16(row + 0x110) == (i ? 0 : chain[0].survival_count));
+                if (!i)
+                    for (unsigned p = 0; p < chain[0].survival_count; ++p)
+                        assert(test_rd16(row + 0x102 + p * 2) == chain[p + 1].id);
+            }
+            for (unsigned i = count; i < 8; ++i)
+                assert(!rb_kst_row(&docs[l], chain[i].id, NULL, NULL));
+        }
+        /* Includes stock type-3/category-249 Survival phases: do not strip
+         * them merely because they share the hidden custom category. */
+        assert_stock_rows(stock, docs);
+        rb_kst_free_outputs(current);
+        memcpy(current, next, sizeof(current));
+        memcpy(sizes, next_sizes, sizeof(sizes));
+    }
+    /* Recognizing generated phases must not disable genuine ID collisions. */
+    uint8_t *bad[RB_LOCALES]; size_t bad_sizes[RB_LOCALES]; char error[200] = "";
+    chain[0].id = 21312;
+    assert(!rb_kst_build(docs, chain, 1, refs, NULL, bad, bad_sizes, error, sizeof(error)));
+    assert(strstr(error, "Clone ID 21312 already exists"));
+    chain[0].id = chain[1].id = 21313;
+    assert(!rb_kst_build(docs, chain, 2, refs, NULL, bad, bad_sizes, error, sizeof(error)));
+    assert(strstr(error, "Clone ID 21313 already exists"));
+    rb_kst_free_outputs(current);
+    free(chain);
+    puts("Clone Survival KST: repeated builds, seven hidden phases, unlink/delete, stock preservation and collision guards passed");
+}
+
 int main(void)
 {
     RbGame g; char err[256] = "";
     if (!rb_game_open(&g, err, sizeof(err))) { printf("open fail: %s\n", err); return 1; }
     uint8_t *kdata[RB_LOCALES] = {0}; size_t ksizes[RB_LOCALES] = {0}; RbKst k[RB_LOCALES];
     if (!rb_game_kst(&g, kdata, ksizes, k, err, sizeof(err))) { printf("kst fail: %s\n", err); return 1; }
+    test_clone_survival_rebuild(k);
     RbLsdChoice *lsd_choices = NULL; unsigned lsd_count = 0;
     if (!rb_game_lsd_devices(&g, &lsd_choices, &lsd_count, err, sizeof(err)) || lsd_count < 100) {
         printf("lsd list fail: %s\n", err); return 1;

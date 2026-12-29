@@ -3926,26 +3926,68 @@ static bool publish_pair(void)
     const char *prevs[2] = {PATCH_PREV, SYSTEM_PREV};
     for (int i = 0; i < 2; ++i) {
         struct stat st;
-        if (stat(nexts[i], &st)) return false;
-        (void)st;
+        if (stat(nexts[i], &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
     }
-    bool had[2] = {false, false};
+    bool had[2] = {false, false}, installed[2] = {false, false};
     for (int i = 0; i < 2; ++i) {
-        if (!stat(targets[i], &(struct stat){0})) {
-            remove(prevs[i]);
+        struct stat st;
+        if (!stat(targets[i], &st)) {
+            if (!S_ISREG(st.st_mode)) goto rollback;
+            if (remove(prevs[i]) && errno != ENOENT) goto rollback;
             if (rename(targets[i], prevs[i])) goto rollback;
             had[i] = true;
-        }
+        } else if (errno != ENOENT) goto rollback;
         if (rename(nexts[i], targets[i])) goto rollback;
+        installed[i] = true;
     }
     for (int i = 0; i < 2; ++i) if (had[i]) remove(prevs[i]);
     return true;
 rollback:
-    for (int i = 0; i < 2; ++i) {
-        if (!stat(targets[i], &(struct stat){0})) remove(targets[i]);
-        if (had[i]) rename(prevs[i], targets[i]);
+    for (int i = 1; i >= 0; --i) {
+        /* Never remove an untouched target. Keep .prev if restoration fails. */
+        if (installed[i] && remove(targets[i]) && errno != ENOENT)
+            log_error("Cannot remove failed output %s; backup at %s", targets[i], prevs[i]);
+        if (had[i] && rename(prevs[i], targets[i]))
+            log_error("Cannot restore %s; previous output retained at %s", targets[i], prevs[i]);
     }
     return false;
+}
+
+static bool finish_output(FILE *file)
+{
+    bool ok = fflush(file) == 0;
+    if (fsync(fileno(file))) ok = false;
+    if (fclose(file)) ok = false;
+    return ok;
+}
+
+/* An empty saved project is meaningful: replace our deployed resources with
+ * the installed stock pair, without deleting unrelated rePatch files. */
+static bool restore_stock_pair(RbGame *g, char *message, size_t message_cap)
+{
+    if (!strncmp(PATCH_OUTPUT_DIR, "ux0:", 4)) mkdir_ok("ux0:rePatch");
+    if (!mkdir_ok(PATCH_OUTPUT_DIR)) {
+        snprintf(message, message_cap, "Cannot create " PATCH_OUTPUT_DIR);
+        return false;
+    }
+    build_report("Staging stock resource pair...", 0, 2, true);
+    FILE *out = fopen(PATCH_NEXT, "w+b");
+    uint64_t bytes = 0;
+    bool ok = out && copy_stream(g->patch, out, &bytes);
+    if (out && !finish_output(out)) ok = false;
+    if (ok && !build_cancel_requested()) {
+        out = fopen(SYSTEM_NEXT, "wb");
+        ok = out && fwrite(g->sys_buf, 1, g->sys_size, out) == g->sys_size;
+        if (out && !finish_output(out)) ok = false;
+    } else ok = false;
+    if (ok && !build_cancel_requested()) {
+        build_report("Publishing stock resource pair...", 1, 2, false);
+        ok = publish_pair();
+    } else ok = false;
+    if (!ok) { remove(PATCH_NEXT); remove(SYSTEM_NEXT); }
+    snprintf(message, message_cap, "%s", ok ? "Restored stock resource pair; no draft missions deployed."
+             : "Stock restore failed/cancelled; see log and rePatch .prev backups.");
+    return ok;
 }
 
 typedef struct {
@@ -4748,12 +4790,6 @@ static bool lsd_str_build(const uint8_t *orig, size_t orig_size,
     return true;
 }
 
-static bool kst_row_is_custom_clone(const RbKst *kst, uint16_t id)
-{
-    const uint8_t *row = NULL;
-    if (id > kst->max_id || !rb_kst_row(kst, id, &row, NULL)) return false;
-    return row[4] == 2 && row[5] == 4 && rd16g(row + 0xf0) == 7;
-}
 /* Rewrite MissionModuleID_tbl in every stored language table while inserting
  * new module-slot words directly after its inline array.  god_game.res is a
  * master-linked patch envelope: selectors C/D in groups 5/6 resolve against
@@ -4961,10 +4997,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             edits[i].reward_dirty || edits[i].icon_dirty || edits[i].enemy_icon_dirty ||
             edits[i].survival_dirty || edits[i].player_count_dirty) kst_changed = true;
     }
-    if (!kst_changed && !edit_count) {
-        snprintf(message, message_cap, "No saved changes to build.");
-        return false;
-    }
+    if (!edit_count) return restore_stock_pair(g, message, message_cap);
     log_write("Build start: drafts=%u kst_rebuild=%s", edit_count, kst_changed ? "yes" : "no");
     for (unsigned i = 0; i < edit_count; ++i) {
         const RbEdit *e = &edits[i];
@@ -5442,7 +5475,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         bool ext_ok = true;
         for (uint32_t r = 0; r < extt.count && ext_ok; ++r) {
             uint32_t rid = tr2_row_id(&extt, r);
-            if (rid <= 0xFFFF && kst_row_is_custom_clone(&docs[0], (uint16_t)rid)) continue;
+            if (rid <= 0xFFFF && rb_kst_row_is_custom_clone(&docs[0], (uint16_t)rid)) continue;
             ext_ok = built_rows_add(&rows, rid, &extt, r, NULL);
         }
         for (unsigned ci = 0; ci < edit_count && ext_ok; ++ci) {
@@ -5450,7 +5483,7 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             uint32_t already = 0;
             for (uint32_t r = 0; r < extt.count; ++r) {
                 uint32_t rid = tr2_row_id(&extt, r);
-                if (rid <= 0xFFFF && kst_row_is_custom_clone(&docs[0], (uint16_t)rid)) continue;
+                if (rid <= 0xFFFF && rb_kst_row_is_custom_clone(&docs[0], (uint16_t)rid)) continue;
                 if (rid == edits[ci].id) already = 1;
             }
             if (already) {
@@ -5765,66 +5798,10 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
         ++progress_done;
     }
 
-    /* 2b-2. Patch the unused mission-order category label (source_code_text
-     * row 1096, "Category 6") to "Custom Missions" in all three locales. */
-    if (clone_count) {
-        build_report("Updating Custom Missions category label...", progress_done, progress_total, true);
-        if (build_cancel_requested()) { snprintf(message, message_cap, "Build cancelled; previous output kept."); goto done; }
-        static const uint8_t custom_label[] = {
-            'C',0,'u',0,'s',0,'t',0,'o',0,'m',0,' ',0,'M',0,'i',0,'s',0,'s',0,'i',0,'o',0,'n',0,'s',0,0,0
-        };
-        for (int l = 0; l < RB_LOCALES; ++l) {
-            RbEntry ce;
-            if (!rb_res_find(&g->game_res, (uint32_t)l, 2,
-                             "data-GameData-game-db-source_code_text-Tr2-source_code_text.tr2",
-                             &ce)) {
-                snprintf(message, message_cap, "source_code_text.tr2 missing in locale %d", l); goto done;
-            }
-            size_t csz = 0;
-            uint8_t *cd = read_entry_bytes(g, &ce, &csz);
-            RbTr2 st;
-            if (!cd || !rb_tr2_parse(cd, csz, &st)) {
-                free(cd); snprintf(message, message_cap, "Cannot parse source_code_text.tr2 locale %d", l); goto done;
-            }
-            int col = rb_tr2_column(&st, "source_code_text");
-            int row = rb_tr2_row_index(&st, 1096);
-            if (col < 0 || row < 0) {
-                free(cd); snprintf(message, message_cap, "Custom category label row missing"); goto done;
-            }
-            const uint8_t **raw = calloc(st.count ? st.count : 1, sizeof(*raw));
-            uint32_t *lens = calloc(st.count ? st.count : 1, sizeof(*lens));
-            if (!raw || !lens) {
-                free(raw); free(lens); free(cd);
-                snprintf(message, message_cap, "Out of memory"); goto done;
-            }
-            for (uint32_t r = 0; r < st.count; ++r) {
-                if ((int)r == row) { raw[r] = custom_label; lens[r] = sizeof(custom_label); }
-                else {
-                    uint32_t len = 0;
-                    const uint8_t *cell = rb_tr2_cell(&st, col, r, &len);
-                    if (!cell) { free(raw); free(lens); free(cd); snprintf(message, message_cap, "Bad source_code_text cell"); goto done; }
-                    raw[r] = cell; lens[r] = len;
-                }
-            }
-            uint8_t *td = NULL; size_t tsz = 0;
-            bool built = rb_tr2_rebuild_raw(&st, col, st.count, raw, lens, &td, &tsz);
-            free(raw); free(lens); free(cd);
-            if (!built) { free(td); snprintf(message, message_cap, "Cannot rebuild source_code_text.tr2 locale %d", l); goto done; }
-            size_t blob_len = 0;
-            uint8_t *blob = rb_blz4_encode(td, tsz, &blob_len);
-            free(td);
-            if (!blob) { snprintf(message, message_cap, "Cannot compress source_code_text.tr2"); goto done; }
-            uint32_t block = 0;
-            if (!append_patch(patch_out, &append_pos, blob, blob_len, &block)) {
-                free(blob); snprintf(message, message_cap, "Cannot append source_code_text.tr2"); goto done;
-            }
-            free(blob);
-            if (!ensure_game_buf(&game, g)) { snprintf(message, message_cap, "Out of memory"); goto done; }
-            rb_res_patch(game.data, &ce, (6u << 28) | block, (uint32_t)blob_len, (uint32_t)tsz);
-            game_changed = true;
-        }
-    }
-
+    /* The executable's seventh, virtual UI entry owns the custom label.
+     * Keep all stock localized category/type labels byte-identical, including
+     * Defense Unit. Type 2/category 7 remains the private parser bucket, but
+     * is no longer enumerated by the game's Extras difficulty menu. */
     if (clone_count) ++progress_done;
     /* 2c. MissionModuleID_tbl is extended just before god_game.res is staged
      * (after all patches that use the original directory offsets). */
@@ -5871,15 +5848,17 @@ static bool rb_game_build_impl(RbGame *g, const RbEdit *edits, unsigned edit_cou
             snprintf(message, message_cap, "Cannot relink god_menu.res"); goto done;
         }
         sys_out = fopen(SYSTEM_NEXT, "wb");
-        if (!sys_out || fwrite(sys_copy, 1, g->sys_size, sys_out) != g->sys_size || fflush(sys_out) || fsync(fileno(sys_out))) {
+        if (!sys_out || fwrite(sys_copy, 1, g->sys_size, sys_out) != g->sys_size) {
             snprintf(message, message_cap, "Cannot write staged system_update.res"); goto done;
         }
-        fclose(sys_out); sys_out = NULL;
+        bool system_ok = finish_output(sys_out);
+        sys_out = NULL;
+        if (!system_ok) { snprintf(message, message_cap, "Cannot finalize staged system_update.res"); goto done; }
     } else if (!game_changed && !kst_changed) {
         snprintf(message, message_cap, "No saved changes to build.");
         goto done;
     }
-    if (fflush(patch_out) || fsync(fileno(patch_out)) || fclose(patch_out)) {
+    if (!finish_output(patch_out)) {
         patch_out = NULL; snprintf(message, message_cap, "Cannot finalize staged patch.rdp"); goto done;
     }
     patch_out = NULL;
